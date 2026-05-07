@@ -1,0 +1,189 @@
+from datetime import date
+
+from ant_upload_checker.discovery_clients import (
+    ProwlarrClient,
+    TmdbClient,
+    TmdbMovie,
+    normalize_imdb_id,
+    parse_release_title,
+)
+
+
+class FakeResponse:
+    def __init__(self, response_json):
+        self.response_json = response_json
+
+    def raise_for_status(self):
+        return None
+
+    def json(self):
+        return self.response_json
+
+
+class FakeSession:
+    def __init__(self, responses):
+        self.responses = list(responses)
+        self.calls = []
+
+    def get(self, url, params=None, headers=None, timeout=None):
+        self.calls.append(
+            {
+                "url": url,
+                "params": params,
+                "headers": headers,
+                "timeout": timeout,
+            }
+        )
+        return self.responses.pop(0)
+
+
+def test_tmdb_client_get_rolling_movies_paginates_merges_and_dedupes():
+    session = FakeSession(
+        [
+            FakeResponse(
+                {
+                    "total_pages": 2,
+                    "results": [
+                        {
+                            "id": 1,
+                            "title": "First Movie",
+                            "original_title": "First Original",
+                            "release_date": "2026-04-01",
+                        }
+                    ],
+                }
+            ),
+            FakeResponse(
+                {
+                    "results": [
+                        {
+                            "id": 2,
+                            "title": "Second Movie",
+                            "release_date": "2026-04-02",
+                        }
+                    ],
+                }
+            ),
+            FakeResponse(
+                {
+                    "total_pages": 1,
+                    "results": [
+                        {
+                            "id": 2,
+                            "title": "Second Movie",
+                            "release_date": "2026-04-02",
+                        },
+                        {
+                            "id": 3,
+                            "title": "Trending Movie",
+                            "release_date": "2026-04-03",
+                        },
+                    ],
+                }
+            ),
+            FakeResponse({"imdb_id": "tt0000001"}),
+            FakeResponse({"imdb_id": "tt0000002"}),
+            FakeResponse({"imdb_id": "tt0000003"}),
+        ]
+    )
+    client = TmdbClient("tmdb_token", session=session)
+
+    movies = client.get_rolling_movies(
+        lookback_days=30,
+        lookahead_days=7,
+        region="US",
+        include_trending=True,
+        max_pages=2,
+        today=date(2026, 5, 7),
+    )
+
+    assert [movie.tmdb_id for movie in movies] == [1, 2, 3]
+    assert movies[0].title == "First Movie"
+    assert movies[0].original_title == "First Original"
+    assert movies[0].year == 2026
+    assert movies[0].imdb_id == "tt0000001"
+    assert session.calls[0]["params"]["primary_release_date.gte"] == "2026-04-07"
+    assert session.calls[0]["params"]["primary_release_date.lte"] == "2026-05-14"
+    assert session.calls[2]["url"].endswith("/trending/movie/week")
+
+
+def test_prowlarr_client_search_movie_filters_to_high_confidence_linked_results():
+    session = FakeSession(
+        [
+            FakeResponse(
+                [
+                    {
+                        "guid": "guid-tmdb",
+                        "title": "Unparsed title",
+                        "tmdbId": 100,
+                        "indexer": "Indexer",
+                        "downloadUrl": "https://example.test/download",
+                    },
+                    {
+                        "guid": "guid-imdb",
+                        "title": "Different.Title.2026.1080p.WEB-DL.x264-GROUP",
+                        "imdbId": 123456,
+                        "indexer": "Indexer",
+                    },
+                    {
+                        "guid": "guid-title-year",
+                        "title": "Test.Movie.2026.2160p.BluRay.x265-TEAM",
+                        "indexer": "Indexer",
+                        "size": 2147483648,
+                        "seeders": 10,
+                        "publishDate": "2026-05-07T00:00:00Z",
+                    },
+                    {
+                        "guid": "",
+                        "title": "Test.Movie.2026.1080p.WEB-DL.x264-GROUP",
+                        "indexer": "Indexer",
+                    },
+                    {
+                        "guid": "guid-mismatch",
+                        "title": "Another.Movie.2026.1080p.WEB-DL.x264-GROUP",
+                        "indexer": "Indexer",
+                    },
+                ]
+            )
+        ]
+    )
+    client = ProwlarrClient("http://localhost:9696", "prowlarr_key", session=session)
+    movie = TmdbMovie(
+        tmdb_id=100,
+        title="Test Movie",
+        original_title="Test Movie",
+        year=2026,
+        release_date="2026-05-01",
+        imdb_id="tt0123456",
+    )
+
+    releases = client.search_movie(movie, categories=(2000, 2040), limit=25)
+
+    assert [release.guid for release in releases] == [
+        "guid-tmdb",
+        "guid-imdb",
+        "guid-title-year",
+    ]
+    assert releases[2].parsed.resolution == "2160p"
+    assert releases[2].parsed.codec == "H265"
+    assert releases[2].parsed.source == "Blu-ray"
+    assert releases[2].parsed.release_group == "team"
+    assert releases[2].size_gb == 2
+    assert ("categories", 2000) in session.calls[0]["params"]
+    assert ("categories", 2040) in session.calls[0]["params"]
+    assert session.calls[0]["headers"]["X-Api-Key"] == "prowlarr_key"
+
+
+def test_parse_release_title_and_normalize_imdb_id():
+    parsed = parse_release_title(
+        "Example.Movie.2026.1080p.Ultra.HD.BluRay.x264-GROUP"
+    )
+
+    assert parsed.title == "Example Movie"
+    assert parsed.year == 2026
+    assert parsed.resolution == "1080p"
+    assert parsed.codec == "H264"
+    assert parsed.source == "Blu-ray"
+    assert parsed.release_group == "group"
+    assert normalize_imdb_id("tt0123456") == "123456"
+    assert normalize_imdb_id(123456) == "123456"

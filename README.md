@@ -29,6 +29,34 @@ If an existing film_list.csv is found in the output location specified, any film
 
 This is a work in progress - please feel free to give helpful feedback and report bugs.
 
+## Optional: discover available movies not on ANT
+
+The `ant-discovery-checker` command can look for recent movies from TMDb, check Prowlarr for matching releases, and report candidates that are available but not currently on ANT. It writes `Available works not on ANT.csv` to the configured output folder.
+
+This command does not add movies to Radarr, grab releases, or send anything to a download client.
+
+Add these settings to `.env` before running it:
+
+```text
+API_KEY=your_ant_api_key
+TMDB_BEARER_TOKEN=your_tmdb_bearer_token
+PROWLARR_URL=http://localhost:9696
+PROWLARR_API_KEY=your_prowlarr_api_key
+OUTPUT_FOLDER=/path/to/output
+```
+
+Optional settings:
+
+```text
+TMDB_LOOKBACK_DAYS=90
+TMDB_LOOKAHEAD_DAYS=0
+TMDB_REGION=US
+TMDB_INCLUDE_TRENDING=true
+TMDB_MAX_PAGES=10
+PROWLARR_MOVIE_CATEGORIES=2000
+PROWLARR_RESULT_LIMIT=50
+```
+
 ## Known issues
 * Non-english films may not be found on ANT if their titles do not match
 * Films with ellipsis may not be found. Currently guessit automatically removes these e.g. Tick Tick... BOOM! -> Tick Tick Boom!
@@ -77,4 +105,3 @@ If you want to do any development work, don't install from PyPi. Instead:
 - [ ] Add automatic torrent creator using torf
 
 See the [changelog](https://github.com/pizzaolive/ant_upload_checker/blob/5a6d68e3772630efe6ca5a7ac8c7e7e233c1348f/changelog.md) for recent changes.
-

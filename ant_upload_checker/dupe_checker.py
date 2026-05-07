@@ -72,6 +72,28 @@ class DupeChecker:
         if filename_info_if_match is not None:
             return filename_info_if_match
 
+        return self.check_if_remote_release_is_duplicate(
+            resolution, codec, source, release_group, api_response
+        )
+
+    def check_if_remote_release_is_duplicate(
+        self,
+        resolution: str,
+        codec: str,
+        source: str,
+        release_group: str,
+        api_response: list[dict[str, Any]],
+    ) -> str:
+        if not api_response:
+            return self.not_found_message
+
+        # Retain lower() to account for previous film list versions
+        if release_group.lower() in self.banned_groups:
+            return (
+                "Banned",
+                f"Release group '{release_group}' is banned from ANT - do not upload",
+            )
+
         dupe_properties = {"resolution": resolution, "codec": codec, "media": source}
         return self.check_remaining_dupe_properties(dupe_properties, api_response)
 
