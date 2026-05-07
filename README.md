@@ -29,6 +29,30 @@ If an existing film_list.csv is found in the output location specified, any film
 
 This is a work in progress - please feel free to give helpful feedback and report bugs.
 
+## Quickstart
+
+### Docker discovery checker
+
+Use Docker when you want the discovery checker to run without installing Python dependencies on the host.
+
+1. Copy the template environment file:
+
+    ```bash
+    cp .env.template .env
+    ```
+
+2. Edit `.env` and fill in your real ANT, TMDb, and Prowlarr credentials. Keep `OUTPUT_FOLDER=/output` for the provided Compose file.
+
+    If Prowlarr runs on the Docker host, use `PROWLARR_URL=http://host.docker.internal:9696`. If it runs in the same Compose network as this service, use the Prowlarr service URL instead, such as `http://prowlarr:9696`.
+
+3. Deploy and run the checker with one command:
+
+    ```bash
+    docker compose run --rm --build ant-discovery-checker
+    ```
+
+The report is written to `./output/Available works not on ANT.csv`.
+
 ## Optional: discover available movies not on ANT
 
 The `ant-discovery-checker` command can look for recent movies from TMDb, check Prowlarr for matching releases, and report candidates that are available but not currently on ANT. It writes `Available works not on ANT.csv` to the configured output folder.

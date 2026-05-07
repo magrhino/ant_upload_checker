@@ -80,3 +80,29 @@ def test_discovery_settings_from_mapping_rejects_invalid_bool():
                 "TMDB_INCLUDE_TRENDING": "sometimes",
             }
         )
+
+
+def test_discovery_settings_from_env_file_merges_environment_values(
+    tmp_path, monkeypatch
+):
+    env_file_path = tmp_path / ".env"
+    env_file_path.write_text(
+        "\n".join(
+            [
+                "API_KEY=file_ant_key",
+                "TMDB_BEARER_TOKEN=file_tmdb_token",
+                "PROWLARR_URL=http://file-prowlarr:9696",
+                "PROWLARR_API_KEY=file_prowlarr_key",
+                "OUTPUT_FOLDER=.",
+            ]
+        )
+    )
+    monkeypatch.setenv("PROWLARR_URL", "http://env-prowlarr:9696")
+    monkeypatch.setenv("PROWLARR_API_KEY", "env_prowlarr_key")
+
+    settings = DiscoverySettings.from_env_file(env_file_path)
+
+    assert settings.ant_api_key == "file_ant_key"
+    assert settings.tmdb_bearer_token == "file_tmdb_token"
+    assert settings.prowlarr_url == "http://env-prowlarr:9696"
+    assert settings.prowlarr_api_key == "env_prowlarr_key"

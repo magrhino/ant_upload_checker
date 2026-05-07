@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import os
 from pathlib import Path
 from typing import Mapping, Tuple
 
@@ -28,7 +29,7 @@ class DiscoverySettings:
     def from_env_file(
         cls, env_file_path: Path = setup_functions.ENV_FILE_PATH
     ) -> "DiscoverySettings":
-        return cls.from_mapping(dotenv_values(env_file_path))
+        return cls.from_mapping({**dotenv_values(env_file_path), **os.environ})
 
     @classmethod
     def from_mapping(cls, settings: Mapping[str, str | None]) -> "DiscoverySettings":
