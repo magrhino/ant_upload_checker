@@ -90,17 +90,18 @@ class DiscoveryPipeline:
                 self.settings.prowlarr_movie_categories,
                 self.settings.prowlarr_result_limit,
             )
-            releases = [
-                release
-                for release in releases
-                if self._release_key(movie, release) not in seen_release_keys
-            ]
+            unique_releases = []
+            for release in releases:
+                release_key = self._release_key(movie, release)
+                if release_key in seen_release_keys:
+                    continue
+
+                seen_release_keys.add(release_key)
+                unique_releases.append(release)
+            releases = unique_releases
 
             if not releases:
                 continue
-
-            for release in releases:
-                seen_release_keys.add(self._release_key(movie, release))
 
             ant_response = self._search_ant_for_movie(movie)
 

@@ -146,6 +146,21 @@ def test_discovery_pipeline_returns_empty_report_when_no_releases():
     assert list(report_df.columns)
 
 
+def test_discovery_pipeline_deduplicates_repeated_prowlarr_release_guid():
+    movie = TmdbMovie(1, "Missing Movie", "Missing Movie", 2026, "2026-05-01", "tt1")
+    release = make_release("Missing.Movie.2026.1080p.WEB-DL.x264-GROUP", "same-guid")
+    pipeline = DiscoveryPipeline(
+        make_settings(),
+        tmdb_client=FakeTmdbClient([movie]),
+        prowlarr_client=FakeProwlarrClient({1: [release, release]}),
+        ant_searcher=FakeAntSearcher({}),
+    )
+
+    report_df = pipeline.run()
+
+    assert list(report_df["Guid"]) == ["same-guid"]
+
+
 def make_settings():
     return DiscoverySettings(
         ant_api_key="ant_key",
