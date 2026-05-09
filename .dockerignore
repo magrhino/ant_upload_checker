@@ -1,0 +1,14 @@
+.git/
+.github/
+.pytest_cache/
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.env
+output/
+Film list.csv
+Film list old version backup.csv
+Available works not on ANT.csv

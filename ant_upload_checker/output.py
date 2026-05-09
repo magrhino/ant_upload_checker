@@ -4,8 +4,18 @@ import pandas as pd
 
 
 def write_film_list_to_csv(output_df: pd.DataFrame, output_folder: Path) -> None:
+    write_dataframe_to_csv(output_df, output_folder, "Film list.csv")
+
+
+def write_discovery_report_to_csv(output_df: pd.DataFrame, output_folder: Path) -> None:
+    write_dataframe_to_csv(output_df, output_folder, "Available works not on ANT.csv")
+
+
+def write_dataframe_to_csv(
+    output_df: pd.DataFrame, output_folder: Path, output_file_name: str
+) -> None:
     if not output_df.empty:
-        output_file_path = Path(output_folder).joinpath("Film list.csv")
+        output_file_path = Path(output_folder).joinpath(output_file_name)
 
         parent_directory = output_file_path.parents[0]
         if not parent_directory.is_dir():

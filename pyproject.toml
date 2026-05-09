@@ -35,3 +35,4 @@ Issues = "https://github.com/pizzaolive/ant_upload_checker/issues"
 
 [project.scripts]
 ant-upload-checker = "ant_upload_checker.main:main"
+ant-discovery-checker = "ant_upload_checker.discovery_main:main"
