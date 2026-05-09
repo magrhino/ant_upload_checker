@@ -2,9 +2,47 @@ import pandas as pd
 import numpy as np
 import pytest
 import logging
+import requests
 from ant_upload_checker.film_searcher import FilmSearcher
 
 LOGGER = logging.getLogger(__name__)
+
+
+class FakeAntResponse:
+    def __init__(self, response_json):
+        self.response_json = response_json
+
+    def raise_for_status(self):
+        return None
+
+    def json(self):
+        return self.response_json
+
+
+class FakeFailedAntResponse:
+    status_code = 403
+    reason = "Forbidden"
+
+    def raise_for_status(self):
+        raise requests.exceptions.HTTPError(
+            "403 Client Error: Forbidden for url: https://example.test/?api_key=secret",
+            response=self,
+        )
+
+
+class FakeJsonFailedAntResponse(FakeFailedAntResponse):
+    def json(self):
+        return {"status": "failure", "error": "Unrecognized key"}
+
+
+class FakeAntSession:
+    def __init__(self, response):
+        self.response = response
+        self.calls = []
+
+    def get(self, url, params=None, timeout=None):
+        self.calls.append({"url": url, "params": params, "timeout": timeout})
+        return self.response
 
 
 @pytest.fixture
@@ -25,6 +63,47 @@ def return_mock_search_for_film_on_ant_torrentid(monkeypatch):
     monkeypatch.setattr(
         "test_film_searcher.FilmSearcher.search_for_film_title_on_ant", mockreturn
     )
+
+
+def test_check_connection_uses_ant_api_key():
+    fs = FilmSearcher(pd.DataFrame(), "test_api_key")
+    fs.session = FakeAntSession(FakeAntResponse({"response": {"total": 0}}))
+
+    fs.check_connection()
+
+    assert fs.session.calls[0]["params"] == {
+        "api_key": "test_api_key",
+        "q": "ant-upload-checker-preflight",
+        "t": "movie",
+        "o": "json",
+    }
+    assert fs.session.calls[0]["timeout"] == 30
+
+
+def test_check_connection_error_message_omits_api_key():
+    fs = FilmSearcher(pd.DataFrame(), "secret")
+    fs.session = FakeAntSession(FakeFailedAntResponse())
+
+    with pytest.raises(RuntimeError) as error:
+        fs.check_connection()
+
+    assert str(error.value) == "ANT request failed during startup check: 403 Forbidden"
+    assert "secret" not in str(error.value)
+    assert "example.test" not in str(error.value)
+
+
+def test_check_connection_error_message_includes_ant_error():
+    fs = FilmSearcher(pd.DataFrame(), "secret")
+    fs.session = FakeAntSession(FakeJsonFailedAntResponse())
+
+    with pytest.raises(RuntimeError) as error:
+        fs.check_connection()
+
+    assert (
+        str(error.value)
+        == "ANT request failed during startup check: 403 Forbidden (Unrecognized key)"
+    )
+    assert "secret" not in str(error.value)
 
 
 def test_check_if_films_exist_on_ant(

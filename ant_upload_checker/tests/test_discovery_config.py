@@ -57,6 +57,26 @@ def test_discovery_settings_from_mapping_parses_optional_values():
     assert settings.prowlarr_result_limit == 25
 
 
+def test_discovery_settings_from_mapping_strips_required_values():
+    settings = DiscoverySettings.from_mapping(
+        {
+            "API_KEY": " ant_key ",
+            "TMDB_BEARER_TOKEN": " tmdb_token ",
+            "PROWLARR_URL": " http://localhost:9696/ ",
+            "PROWLARR_API_KEY": " prowlarr_key ",
+            "OUTPUT_FOLDER": " . ",
+            "TMDB_REGION": "",
+        }
+    )
+
+    assert settings.ant_api_key == "ant_key"
+    assert settings.tmdb_bearer_token == "tmdb_token"
+    assert settings.prowlarr_url == "http://localhost:9696"
+    assert settings.prowlarr_api_key == "prowlarr_key"
+    assert settings.output_folder == Path(".").resolve()
+    assert settings.tmdb_region == "US"
+
+
 def test_discovery_settings_from_mapping_requires_discovery_settings():
     with pytest.raises(ValueError, match="TMDB_BEARER_TOKEN,PROWLARR_URL"):
         DiscoverySettings.from_mapping(

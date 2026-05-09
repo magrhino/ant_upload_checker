@@ -41,7 +41,9 @@ class DiscoverySettings:
             "OUTPUT_FOLDER",
         ]
         missing_settings = [
-            setting for setting in required_settings if not settings.get(setting)
+            setting
+            for setting in required_settings
+            if not _clean_setting(settings.get(setting))
         ]
 
         if missing_settings:
@@ -51,18 +53,20 @@ class DiscoverySettings:
             )
 
         return cls(
-            ant_api_key=settings["API_KEY"],
-            tmdb_bearer_token=settings["TMDB_BEARER_TOKEN"],
+            ant_api_key=_clean_setting(settings["API_KEY"]),
+            tmdb_bearer_token=_clean_setting(settings["TMDB_BEARER_TOKEN"]),
             prowlarr_url=_strip_trailing_slash(settings["PROWLARR_URL"]),
-            prowlarr_api_key=settings["PROWLARR_API_KEY"],
-            output_folder=Path(settings["OUTPUT_FOLDER"]).expanduser().resolve(),
+            prowlarr_api_key=_clean_setting(settings["PROWLARR_API_KEY"]),
+            output_folder=Path(_clean_setting(settings["OUTPUT_FOLDER"]))
+            .expanduser()
+            .resolve(),
             tmdb_lookback_days=_get_non_negative_int(
                 settings, "TMDB_LOOKBACK_DAYS", 90
             ),
             tmdb_lookahead_days=_get_non_negative_int(
                 settings, "TMDB_LOOKAHEAD_DAYS", 0
             ),
-            tmdb_region=(settings.get("TMDB_REGION") or "US").strip(),
+            tmdb_region=(settings.get("TMDB_REGION") or "US").strip() or "US",
             tmdb_include_trending=_get_bool(
                 settings, "TMDB_INCLUDE_TRENDING", True
             ),
@@ -76,8 +80,12 @@ class DiscoverySettings:
         )
 
 
+def _clean_setting(value: str | None) -> str:
+    return (value or "").strip()
+
+
 def _strip_trailing_slash(value: str | None) -> str:
-    return (value or "").strip().rstrip("/")
+    return _clean_setting(value).rstrip("/")
 
 
 def _get_non_negative_int(

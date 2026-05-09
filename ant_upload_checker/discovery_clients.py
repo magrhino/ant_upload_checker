@@ -77,7 +77,7 @@ class TmdbClient:
         self.base_url = base_url.rstrip("/")
         self.session = session or requests.Session()
         self.headers = {
-            "Authorization": f"Bearer {bearer_token}",
+            "Authorization": _tmdb_authorization_header(bearer_token),
             "accept": "application/json",
         }
 
@@ -132,6 +132,9 @@ class TmdbClient:
         response_json = self._get_json(f"/movie/{tmdb_id}/external_ids")
         return response_json.get("imdb_id") or ""
 
+    def check_connection(self) -> None:
+        self._get_json("/configuration")
+
     def _get_paged_results(
         self, path: str, params: dict[str, Any], max_pages: int
     ) -> list[dict[str, Any]]:
@@ -159,7 +162,7 @@ class TmdbClient:
             response.raise_for_status()
             return response.json()
         except requests.exceptions.RequestException as err:
-            raise RuntimeError(f"TMDb request failed for {path}: {err}") from err
+            raise RuntimeError(_request_error_message("TMDb", path, err)) from err
 
     def _tmdb_result_to_movie(self, result: dict[str, Any]) -> Optional[TmdbMovie]:
         tmdb_id = result.get("id")
@@ -217,6 +220,9 @@ class ProwlarrClient:
 
         return [release for release in releases if release.has_useful_link]
 
+    def check_connection(self) -> None:
+        self._get_json("/api/v1/system/status")
+
     def _get_json(
         self, path: str, params: Optional[list[tuple[str, Any]]] = None
     ) -> Any:
@@ -231,7 +237,7 @@ class ProwlarrClient:
             response.raise_for_status()
             return response.json()
         except requests.exceptions.RequestException as err:
-            raise RuntimeError(f"Prowlarr request failed for {path}: {err}") from err
+            raise RuntimeError(_request_error_message("Prowlarr", path, err)) from err
 
     def _is_high_confidence_match(
         self, result: dict[str, Any], movie: TmdbMovie
@@ -332,3 +338,48 @@ def _as_string(value: Any) -> str:
         return ", ".join(str(item) for item in value)
 
     return str(value)
+
+
+def _request_error_message(
+    service_name: str, path: str, err: requests.exceptions.RequestException
+) -> str:
+    response = getattr(err, "response", None)
+    if response is None:
+        return f"{service_name} request failed for {path}: {err.__class__.__name__}"
+
+    reason = getattr(response, "reason", "") or ""
+    status = getattr(response, "status_code", "")
+    detail = " ".join(str(part) for part in [status, reason] if part)
+    if not detail:
+        detail = err.__class__.__name__
+
+    response_message = _response_error_message(response)
+    if response_message:
+        detail = f"{detail} ({response_message})"
+
+    return f"{service_name} request failed for {path}: {detail}"
+
+
+def _response_error_message(response) -> str:
+    try:
+        response_json = response.json()
+    except (AttributeError, ValueError):
+        return ""
+
+    if not isinstance(response_json, dict):
+        return ""
+
+    for key in ("status_message", "message", "error", "errorMessage"):
+        value = response_json.get(key)
+        if isinstance(value, str):
+            return value
+
+    return ""
+
+
+def _tmdb_authorization_header(bearer_token: str) -> str:
+    bearer_token = bearer_token.strip()
+    if bearer_token.lower().startswith("bearer "):
+        return bearer_token
+
+    return f"Bearer {bearer_token}"

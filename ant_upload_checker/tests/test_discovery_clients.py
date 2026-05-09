@@ -1,5 +1,8 @@
 from datetime import date
 
+import pytest
+import requests
+
 from ant_upload_checker.discovery_clients import (
     ProwlarrClient,
     TmdbClient,
@@ -18,6 +21,22 @@ class FakeResponse:
 
     def json(self):
         return self.response_json
+
+
+class FakeFailedResponse:
+    status_code = 401
+    reason = "Unauthorized"
+
+    def raise_for_status(self):
+        raise requests.exceptions.HTTPError(
+            "401 Client Error: Unauthorized for url: https://example.test/?api_key=secret",
+            response=self,
+        )
+
+
+class FakeJsonFailedResponse(FakeFailedResponse):
+    def json(self):
+        return {"status_message": "Invalid API key"}
 
 
 class FakeSession:
@@ -104,7 +123,49 @@ def test_tmdb_client_get_rolling_movies_paginates_merges_and_dedupes():
     assert movies[0].imdb_id == "tt0000001"
     assert session.calls[0]["params"]["primary_release_date.gte"] == "2026-04-07"
     assert session.calls[0]["params"]["primary_release_date.lte"] == "2026-05-14"
+    assert session.calls[0]["headers"]["Authorization"] == "Bearer tmdb_token"
     assert session.calls[2]["url"].endswith("/trending/movie/week")
+
+
+def test_tmdb_client_does_not_duplicate_bearer_prefix():
+    client = TmdbClient("Bearer tmdb_token")
+
+    assert client.headers["Authorization"] == "Bearer tmdb_token"
+
+
+def test_tmdb_client_check_connection_uses_configuration_endpoint():
+    session = FakeSession([FakeResponse({"images": {}})])
+    client = TmdbClient("tmdb_token", session=session)
+
+    client.check_connection()
+
+    assert session.calls[0]["url"].endswith("/configuration")
+    assert session.calls[0]["headers"]["Authorization"] == "Bearer tmdb_token"
+
+
+def test_tmdb_client_error_message_omits_request_url():
+    session = FakeSession([FakeFailedResponse()])
+    client = TmdbClient("tmdb_token", session=session)
+
+    with pytest.raises(RuntimeError) as error:
+        client.check_connection()
+
+    assert str(error.value) == "TMDb request failed for /configuration: 401 Unauthorized"
+    assert "secret" not in str(error.value)
+    assert "example.test" not in str(error.value)
+
+
+def test_tmdb_client_error_message_includes_response_message():
+    session = FakeSession([FakeJsonFailedResponse()])
+    client = TmdbClient("tmdb_token", session=session)
+
+    with pytest.raises(RuntimeError) as error:
+        client.check_connection()
+
+    assert (
+        str(error.value)
+        == "TMDb request failed for /configuration: 401 Unauthorized (Invalid API key)"
+    )
 
 
 def test_prowlarr_client_search_movie_filters_to_high_confidence_linked_results():
@@ -171,6 +232,16 @@ def test_prowlarr_client_search_movie_filters_to_high_confidence_linked_results(
     assert releases[2].size_gb == 2
     assert ("categories", 2000) in session.calls[0]["params"]
     assert ("categories", 2040) in session.calls[0]["params"]
+    assert session.calls[0]["headers"]["X-Api-Key"] == "prowlarr_key"
+
+
+def test_prowlarr_client_check_connection_uses_system_status_endpoint():
+    session = FakeSession([FakeResponse({"version": "1.0.0"})])
+    client = ProwlarrClient("http://localhost:9696", "prowlarr_key", session=session)
+
+    client.check_connection()
+
+    assert session.calls[0]["url"].endswith("/api/v1/system/status")
     assert session.calls[0]["headers"]["X-Api-Key"] == "prowlarr_key"
 
 
