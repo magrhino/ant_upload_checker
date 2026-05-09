@@ -2,6 +2,7 @@ import logging
 from pathlib import Path
 
 import pandas as pd
+import pytest
 
 from ant_upload_checker.discovery_clients import (
     ProwlarrRelease,
@@ -9,7 +10,10 @@ from ant_upload_checker.discovery_clients import (
     parse_release_title,
 )
 from ant_upload_checker.discovery_config import DiscoverySettings
-from ant_upload_checker.discovery_pipeline import DiscoveryPipeline
+from ant_upload_checker.discovery_pipeline import (
+    DiscoveryPipeline,
+    DiscoveryRunInterrupted,
+)
 
 
 class FakeTmdbClient:
@@ -38,9 +42,12 @@ class FakeTmdbClient:
 
 
 class FakeProwlarrClient:
-    def __init__(self, releases_by_tmdb_id):
+    def __init__(self, releases_by_tmdb_id, connection_responses=None):
         self.releases_by_tmdb_id = releases_by_tmdb_id
+        self.connection_responses = list(connection_responses or [])
         self.calls = []
+        self.connection_calls = 0
+        self.response_indexes = {}
 
     def search_movie(self, movie, categories, limit):
         self.calls.append(
@@ -51,10 +58,22 @@ class FakeProwlarrClient:
             }
         )
         response = self.releases_by_tmdb_id.get(movie.tmdb_id, [])
+        if isinstance(response, tuple):
+            response_index = self.response_indexes.get(movie.tmdb_id, 0)
+            self.response_indexes[movie.tmdb_id] = response_index + 1
+            response = response[min(response_index, len(response) - 1)]
+
         if isinstance(response, Exception):
             raise response
 
         return response
+
+    def check_connection(self):
+        self.connection_calls += 1
+        if self.connection_responses:
+            response = self.connection_responses.pop(0)
+            if isinstance(response, Exception):
+                raise response
 
 
 class FakeAntSearcher:
@@ -65,6 +84,19 @@ class FakeAntSearcher:
     def check_if_film_exists_on_ant(self, film_title):
         self.calls.append(film_title)
         return self.responses_by_title.get(film_title, [])
+
+
+class FakeClock:
+    def __init__(self):
+        self.current_time = 0
+        self.sleeps = []
+
+    def monotonic(self):
+        return self.current_time
+
+    def sleep(self, seconds):
+        self.sleeps.append(seconds)
+        self.current_time += seconds
 
 
 def test_discovery_pipeline_reports_missing_work_and_potential_variants():
@@ -222,40 +254,108 @@ def test_discovery_pipeline_filters_disallowed_releases_before_ant_search():
     assert ant_searcher.calls == ["Mixed Movie"]
 
 
-def test_discovery_pipeline_continues_after_prowlarr_search_failure(caplog):
+def test_discovery_pipeline_recovers_after_prowlarr_search_failure(caplog):
     movies = [
         TmdbMovie(1, "First Movie", "First Movie", 2026, "2026-05-01", "tt1"),
-        TmdbMovie(2, "Timeout Movie", "Timeout Movie", 2026, "2026-05-02", "tt2"),
+        TmdbMovie(2, "Recovered Movie", "Recovered Movie", 2026, "2026-05-02", "tt2"),
+        TmdbMovie(3, "Third Movie", "Third Movie", 2026, "2026-05-03", "tt3"),
+    ]
+    prowlarr_client = FakeProwlarrClient(
+        {
+            1: [make_release("First.Movie.2026.1080p.WEB-DL.x264-GROUP", "first-guid")],
+            2: (
+                RuntimeError(
+                    "Prowlarr request failed for /api/v1/search: 502 Bad Gateway"
+                ),
+                [
+                    make_release(
+                        "Recovered.Movie.2026.1080p.WEB-DL.x264-GROUP",
+                        "recovered-guid",
+                    )
+                ],
+            ),
+            3: [make_release("Third.Movie.2026.1080p.WEB-DL.x264-GROUP", "third-guid")],
+        }
+    )
+    fake_clock = FakeClock()
+    pipeline = DiscoveryPipeline(
+        make_settings(),
+        tmdb_client=FakeTmdbClient(movies),
+        prowlarr_client=prowlarr_client,
+        ant_searcher=FakeAntSearcher({}),
+        sleep_function=fake_clock.sleep,
+        monotonic_function=fake_clock.monotonic,
+    )
+    caplog.set_level(logging.WARNING)
+
+    report_df = pipeline.run()
+
+    assert list(report_df["Movie title"]) == [
+        "First Movie",
+        "Recovered Movie",
+        "Third Movie",
+    ]
+    assert list(report_df["Guid"]) == ["first-guid", "recovered-guid", "third-guid"]
+    assert [call["movie"].title for call in prowlarr_client.calls] == [
+        "First Movie",
+        "Recovered Movie",
+        "Recovered Movie",
+        "Third Movie",
+    ]
+    assert prowlarr_client.connection_calls == 1
+    assert fake_clock.sleeps == [30]
+    assert "Prowlarr search failed for Recovered Movie" in caplog.text
+    assert "502 Bad Gateway" in caplog.text
+
+
+def test_discovery_pipeline_stops_with_partial_report_after_prowlarr_recovery_timeout(
+    caplog,
+):
+    movies = [
+        TmdbMovie(1, "First Movie", "First Movie", 2026, "2026-05-01", "tt1"),
+        TmdbMovie(2, "Down Movie", "Down Movie", 2026, "2026-05-02", "tt2"),
         TmdbMovie(3, "Third Movie", "Third Movie", 2026, "2026-05-03", "tt3"),
     ]
     prowlarr_client = FakeProwlarrClient(
         {
             1: [make_release("First.Movie.2026.1080p.WEB-DL.x264-GROUP", "first-guid")],
             2: RuntimeError(
-                "Prowlarr request failed for /api/v1/search: ReadTimeout"
+                "Prowlarr request failed for /api/v1/search: 502 Bad Gateway"
             ),
             3: [make_release("Third.Movie.2026.1080p.WEB-DL.x264-GROUP", "third-guid")],
-        }
+        },
+        connection_responses=[
+            RuntimeError("Prowlarr request failed for /api/v1/system/status: 502"),
+            RuntimeError("Prowlarr request failed for /api/v1/system/status: 502"),
+            RuntimeError("Prowlarr request failed for /api/v1/system/status: 502"),
+        ],
     )
+    fake_clock = FakeClock()
     pipeline = DiscoveryPipeline(
         make_settings(),
         tmdb_client=FakeTmdbClient(movies),
         prowlarr_client=prowlarr_client,
         ant_searcher=FakeAntSearcher({}),
+        sleep_function=fake_clock.sleep,
+        monotonic_function=fake_clock.monotonic,
+        prowlarr_recovery_timeout_seconds=10,
+        prowlarr_recovery_poll_interval_seconds=5,
     )
     caplog.set_level(logging.WARNING)
 
-    report_df = pipeline.run()
+    with pytest.raises(DiscoveryRunInterrupted) as error:
+        pipeline.run()
 
-    assert list(report_df["Movie title"]) == ["First Movie", "Third Movie"]
-    assert list(report_df["Guid"]) == ["first-guid", "third-guid"]
+    assert str(error.value) == "Prowlarr did not recover while searching Down Movie"
+    assert list(error.value.partial_report_df["Movie title"]) == ["First Movie"]
+    assert list(error.value.partial_report_df["Guid"]) == ["first-guid"]
     assert [call["movie"].title for call in prowlarr_client.calls] == [
         "First Movie",
-        "Timeout Movie",
-        "Third Movie",
+        "Down Movie",
     ]
-    assert "Skipping Timeout Movie after Prowlarr search failed" in caplog.text
-    assert "ReadTimeout" in caplog.text
+    assert prowlarr_client.connection_calls == 3
+    assert fake_clock.sleeps == [30, 5, 5]
+    assert "Prowlarr did not recover within 10 seconds" in caplog.text
 
 
 def make_settings():
