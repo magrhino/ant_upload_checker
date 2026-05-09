@@ -1,3 +1,4 @@
+import logging
 from pathlib import Path
 
 import pandas as pd
@@ -49,7 +50,11 @@ class FakeProwlarrClient:
                 "limit": limit,
             }
         )
-        return self.releases_by_tmdb_id.get(movie.tmdb_id, [])
+        response = self.releases_by_tmdb_id.get(movie.tmdb_id, [])
+        if isinstance(response, Exception):
+            raise response
+
+        return response
 
 
 class FakeAntSearcher:
@@ -159,6 +164,42 @@ def test_discovery_pipeline_deduplicates_repeated_prowlarr_release_guid():
     report_df = pipeline.run()
 
     assert list(report_df["Guid"]) == ["same-guid"]
+
+
+def test_discovery_pipeline_continues_after_prowlarr_search_failure(caplog):
+    movies = [
+        TmdbMovie(1, "First Movie", "First Movie", 2026, "2026-05-01", "tt1"),
+        TmdbMovie(2, "Timeout Movie", "Timeout Movie", 2026, "2026-05-02", "tt2"),
+        TmdbMovie(3, "Third Movie", "Third Movie", 2026, "2026-05-03", "tt3"),
+    ]
+    prowlarr_client = FakeProwlarrClient(
+        {
+            1: [make_release("First.Movie.2026.1080p.WEB-DL.x264-GROUP", "first-guid")],
+            2: RuntimeError(
+                "Prowlarr request failed for /api/v1/search: ReadTimeout"
+            ),
+            3: [make_release("Third.Movie.2026.1080p.WEB-DL.x264-GROUP", "third-guid")],
+        }
+    )
+    pipeline = DiscoveryPipeline(
+        make_settings(),
+        tmdb_client=FakeTmdbClient(movies),
+        prowlarr_client=prowlarr_client,
+        ant_searcher=FakeAntSearcher({}),
+    )
+    caplog.set_level(logging.WARNING)
+
+    report_df = pipeline.run()
+
+    assert list(report_df["Movie title"]) == ["First Movie", "Third Movie"]
+    assert list(report_df["Guid"]) == ["first-guid", "third-guid"]
+    assert [call["movie"].title for call in prowlarr_client.calls] == [
+        "First Movie",
+        "Timeout Movie",
+        "Third Movie",
+    ]
+    assert "Skipping Timeout Movie after Prowlarr search failed" in caplog.text
+    assert "ReadTimeout" in caplog.text
 
 
 def make_settings():

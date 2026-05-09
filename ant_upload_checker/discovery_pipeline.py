@@ -85,11 +85,7 @@ class DiscoveryPipeline:
         seen_release_keys: set[tuple[int, str]] = set()
 
         for movie in movies:
-            releases = self.prowlarr_client.search_movie(
-                movie,
-                self.settings.prowlarr_movie_categories,
-                self.settings.prowlarr_result_limit,
-            )
+            releases = self._search_prowlarr_for_movie(movie)
             unique_releases = []
             for release in releases:
                 release_key = self._release_key(movie, release)
@@ -147,6 +143,21 @@ class DiscoveryPipeline:
                 )
 
         return pd.DataFrame(rows, columns=DISCOVERY_REPORT_COLUMNS)
+
+    def _search_prowlarr_for_movie(self, movie: TmdbMovie) -> list[ProwlarrRelease]:
+        try:
+            return self.prowlarr_client.search_movie(
+                movie,
+                self.settings.prowlarr_movie_categories,
+                self.settings.prowlarr_result_limit,
+            )
+        except RuntimeError as err:
+            logging.warning(
+                "Skipping %s after Prowlarr search failed: %s",
+                movie.title,
+                err,
+            )
+            return []
 
     def _search_ant_for_movie(self, movie: TmdbMovie) -> list[dict[str, Any]]:
         titles = [movie.title, movie.original_title]
