@@ -60,8 +60,10 @@ class FakeProwlarrClient:
 class FakeAntSearcher:
     def __init__(self, responses_by_title):
         self.responses_by_title = responses_by_title
+        self.calls = []
 
     def check_if_film_exists_on_ant(self, film_title):
+        self.calls.append(film_title)
         return self.responses_by_title.get(film_title, [])
 
 
@@ -164,6 +166,60 @@ def test_discovery_pipeline_deduplicates_repeated_prowlarr_release_guid():
     report_df = pipeline.run()
 
     assert list(report_df["Guid"]) == ["same-guid"]
+
+
+def test_discovery_pipeline_filters_disallowed_releases_before_ant_search():
+    movies = [
+        TmdbMovie(1, "Mixed Movie", "Mixed Movie", 2026, "2026-05-01", "tt1"),
+        TmdbMovie(2, "Filtered Movie", "Filtered Movie", 2026, "2026-05-02", "tt2"),
+    ]
+    ant_searcher = FakeAntSearcher({})
+    pipeline = DiscoveryPipeline(
+        make_settings(),
+        tmdb_client=FakeTmdbClient(movies),
+        prowlarr_client=FakeProwlarrClient(
+            {
+                1: [
+                    make_release(
+                        "Mixed.Movie.2026.1080p.CAM.x264-GROUP",
+                        "cam-guid",
+                    ),
+                    make_release(
+                        "Mixed.Movie.2026.1080p.TELESYNC.x264-GROUP",
+                        "telesync-guid",
+                    ),
+                    make_release(
+                        "Mixed.Movie.2026.Sample.1080p.WEB-DL.x264-GROUP",
+                        "sample-guid",
+                    ),
+                    make_release(
+                        "Mixed.Movie.2026.1080p.WEB-DL.x264-SM737",
+                        "banned-group-guid",
+                    ),
+                    make_release(
+                        "Mixed.Movie.2026.1080p.WEB-DL.x264-GROUP",
+                        "allowed-guid",
+                    ),
+                ],
+                2: [
+                    make_release(
+                        "Filtered.Movie.2026.1080p.TELESYNC.x264-GROUP",
+                        "filtered-telesync-guid",
+                    ),
+                    make_release(
+                        "Filtered.Movie.2026.1080p.WEB-DL.x264-YIFY",
+                        "filtered-banned-group-guid",
+                    ),
+                ],
+            }
+        ),
+        ant_searcher=ant_searcher,
+    )
+
+    report_df = pipeline.run()
+
+    assert list(report_df["Guid"]) == ["allowed-guid"]
+    assert ant_searcher.calls == ["Mixed Movie"]
 
 
 def test_discovery_pipeline_continues_after_prowlarr_search_failure(caplog):

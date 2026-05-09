@@ -5,7 +5,6 @@ from typing import Any, Iterable, Optional
 
 import pandas as pd
 
-from ant_upload_checker import constants
 from ant_upload_checker.discovery_clients import (
     ProwlarrClient,
     ProwlarrRelease,
@@ -15,6 +14,7 @@ from ant_upload_checker.discovery_clients import (
 from ant_upload_checker.discovery_config import DiscoverySettings
 from ant_upload_checker.dupe_checker import DupeChecker
 from ant_upload_checker.film_searcher import FilmSearcher
+from ant_upload_checker.release_policy import is_disallowed_discovery_release
 
 
 DISCOVERY_REPORT_COLUMNS = [
@@ -65,7 +65,6 @@ class DiscoveryPipeline:
             pd.DataFrame(), settings.ant_api_key
         )
         self.dupe_checker = DupeChecker(pd.DataFrame())
-        self.banned_groups = set(constants.BANNED_GROUPS)
 
     def run(self) -> pd.DataFrame:
         movies = self.tmdb_client.get_rolling_movies(
@@ -94,7 +93,11 @@ class DiscoveryPipeline:
 
                 seen_release_keys.add(release_key)
                 unique_releases.append(release)
-            releases = unique_releases
+            releases = [
+                release
+                for release in unique_releases
+                if not self._is_disallowed_release(release)
+            ]
 
             if not releases:
                 continue
@@ -102,9 +105,6 @@ class DiscoveryPipeline:
             ant_response = self._search_ant_for_movie(movie)
 
             for release in releases:
-                if self._is_banned_release(release):
-                    continue
-
                 if not ant_response:
                     rows.append(
                         self._build_report_row(
@@ -174,8 +174,10 @@ class DiscoveryPipeline:
 
         return []
 
-    def _is_banned_release(self, release: ProwlarrRelease) -> bool:
-        return release.parsed.release_group.lower() in self.banned_groups
+    def _is_disallowed_release(self, release: ProwlarrRelease) -> bool:
+        return is_disallowed_discovery_release(
+            release.title, release.parsed.source, release.parsed.release_group
+        )
 
     def _release_key(self, movie: TmdbMovie, release: ProwlarrRelease) -> tuple[int, str]:
         return (

@@ -244,3 +244,20 @@ def test_check_if_film_is_duplicate(test_input, test_output):
     )
 
     assert actual_return == test_output
+
+
+def test_check_if_remote_release_is_duplicate_bans_composite_release_group():
+    dupe_checker = DupeChecker(pd.DataFrame())
+
+    actual_return = dupe_checker.check_if_remote_release_is_duplicate(
+        "1080p",
+        "H265",
+        "Blu-ray",
+        "dovi hdr10x265-SM737",
+        [{"guid": "test_link"}],
+    )
+
+    assert actual_return == (
+        "Banned",
+        "Release group 'dovi hdr10x265-SM737' is banned from ANT - do not upload",
+    )
