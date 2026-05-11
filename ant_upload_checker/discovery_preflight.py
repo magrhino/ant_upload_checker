@@ -49,6 +49,8 @@ class DiscoveryPreflight:
 
         results = self._check_env_settings()
         results.append(self._check_output_folder())
+        if self.settings.discovery_mode == "random":
+            results.append(self._check_memory_file())
         results.extend(self._check_external_services(results))
 
         for result in results:
@@ -79,6 +81,15 @@ class DiscoveryPreflight:
             _ok("TMDB_REGION", self.settings.tmdb_region),
             _ok("TMDB_INCLUDE_TRENDING", str(self.settings.tmdb_include_trending)),
             _ok("TMDB_MAX_PAGES", str(self.settings.tmdb_max_pages)),
+            _ok("DISCOVERY_MODE", self.settings.discovery_mode),
+            _ok("TMDB_RANDOM_START_YEAR", str(self.settings.tmdb_random_start_year)),
+            _ok("TMDB_RANDOM_END_YEAR", str(self.settings.tmdb_random_end_year)),
+            _ok("TMDB_RANDOM_SAMPLE_SIZE", str(self.settings.tmdb_random_sample_size)),
+            _ok(
+                "TMDB_RANDOM_MIN_VOTE_COUNT",
+                str(self.settings.tmdb_random_min_vote_count),
+            ),
+            _ok("DISCOVERY_MEMORY_FILE", str(self.settings.discovery_memory_file)),
             _ok(
                 "PROWLARR_MOVIE_CATEGORIES",
                 ",".join(
@@ -99,6 +110,23 @@ class DiscoveryPreflight:
             return _failed("OUTPUT_FOLDER write test", str(err))
 
         return _ok("OUTPUT_FOLDER write test", "folder is writable")
+
+    def _check_memory_file(self) -> PreflightResult:
+        if self.settings.discovery_memory_file.exists() and (
+            not self.settings.discovery_memory_file.is_file()
+        ):
+            return _failed("DISCOVERY_MEMORY_FILE", "path exists but is not a file")
+
+        parent_directory = self.settings.discovery_memory_file.parent
+        test_file_path = parent_directory / ".ant_discovery_memory_write_test"
+        try:
+            parent_directory.mkdir(parents=True, exist_ok=True)
+            test_file_path.write_text("", encoding="utf-8")
+            test_file_path.unlink(missing_ok=True)
+        except OSError as err:
+            return _failed("DISCOVERY_MEMORY_FILE write test", str(err))
+
+        return _ok("DISCOVERY_MEMORY_FILE write test", "parent folder is writable")
 
     def _check_external_services(
         self, previous_results: list[PreflightResult]

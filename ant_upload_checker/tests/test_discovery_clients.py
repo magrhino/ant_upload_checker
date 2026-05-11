@@ -56,6 +56,16 @@ class FakeSession:
         return self.responses.pop(0)
 
 
+class FakeRandom:
+    def __init__(self, values):
+        self.values = list(values)
+        self.calls = []
+
+    def randint(self, start, end):
+        self.calls.append((start, end))
+        return self.values.pop(0)
+
+
 def test_tmdb_client_get_rolling_movies_paginates_merges_and_dedupes():
     session = FakeSession(
         [
@@ -125,6 +135,105 @@ def test_tmdb_client_get_rolling_movies_paginates_merges_and_dedupes():
     assert session.calls[0]["params"]["primary_release_date.lte"] == "2026-05-14"
     assert session.calls[0]["headers"]["Authorization"] == "Bearer tmdb_token"
     assert session.calls[2]["url"].endswith("/trending/movie/week")
+
+
+def test_tmdb_client_get_random_movies_samples_pages_filters_and_dedupes():
+    session = FakeSession(
+        [
+            FakeResponse(
+                {
+                    "total_pages": 3,
+                    "results": [
+                        {
+                            "id": 99,
+                            "title": "Ignored First Page",
+                            "release_date": "1991-01-01",
+                        }
+                    ],
+                }
+            ),
+            FakeResponse(
+                {
+                    "results": [
+                        {
+                            "id": 11,
+                            "title": "Remembered Movie",
+                            "release_date": "1991-02-01",
+                        },
+                        {
+                            "id": 12,
+                            "title": "Adult Movie",
+                            "release_date": "1991-03-01",
+                            "adult": True,
+                        },
+                        {
+                            "id": 13,
+                            "title": "Video Movie",
+                            "release_date": "1991-04-01",
+                            "video": True,
+                        },
+                        {
+                            "id": 14,
+                            "title": "Random Movie",
+                            "original_title": "Random Original",
+                            "release_date": "1991-05-01",
+                        },
+                    ]
+                }
+            ),
+            FakeResponse({"imdb_id": "tt0000014"}),
+            FakeResponse(
+                {
+                    "total_pages": 1,
+                    "results": [
+                        {
+                            "id": 14,
+                            "title": "Random Movie",
+                            "release_date": "1991-05-01",
+                        },
+                        {
+                            "id": 15,
+                            "title": "Second Random Movie",
+                            "release_date": "1990-06-01",
+                        },
+                    ],
+                }
+            ),
+            FakeResponse({"imdb_id": "tt0000015"}),
+        ]
+    )
+    random_source = FakeRandom([1991, 2, 1990, 1])
+    client = TmdbClient("tmdb_token", session=session)
+
+    movies = client.get_random_movies(
+        start_year=1990,
+        end_year=1991,
+        sample_size=2,
+        min_vote_count=10,
+        region="GB",
+        excluded_tmdb_ids={11},
+        random_generator=random_source,
+    )
+
+    assert [movie.tmdb_id for movie in movies] == [14, 15]
+    assert movies[0].original_title == "Random Original"
+    assert movies[0].year == 1991
+    assert [movie.imdb_id for movie in movies] == ["tt0000014", "tt0000015"]
+    assert random_source.calls == [(1990, 1991), (1, 3), (1990, 1991), (1, 1)]
+    assert session.calls[0]["params"] == {
+        "include_adult": "false",
+        "include_video": "false",
+        "language": "en-US",
+        "primary_release_year": 1991,
+        "region": "GB",
+        "sort_by": "popularity.desc",
+        "vote_count.gte": 10,
+        "page": 1,
+    }
+    assert session.calls[1]["params"]["page"] == 2
+    assert session.calls[3]["params"]["primary_release_year"] == 1990
+    assert session.calls[2]["url"].endswith("/movie/14/external_ids")
+    assert session.calls[4]["url"].endswith("/movie/15/external_ids")
 
 
 def test_tmdb_client_does_not_duplicate_bearer_prefix():

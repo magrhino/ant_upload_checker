@@ -13,6 +13,7 @@ from ant_upload_checker.discovery_clients import (
     TmdbMovie,
 )
 from ant_upload_checker.discovery_config import DiscoverySettings
+from ant_upload_checker.discovery_memory import DiscoveryMemory
 from ant_upload_checker.dupe_checker import DupeChecker
 from ant_upload_checker.film_searcher import FilmSearcher
 from ant_upload_checker.release_policy import is_disallowed_discovery_release
@@ -93,6 +94,31 @@ class DiscoveryPipeline:
         )
 
     def run(self) -> pd.DataFrame:
+        if self.settings.discovery_mode == "random":
+            memory = DiscoveryMemory(self.settings.discovery_memory_file)
+            remembered_tmdb_ids = memory.load_tmdb_ids()
+            movies = self.tmdb_client.get_random_movies(
+                start_year=self.settings.tmdb_random_start_year,
+                end_year=self.settings.tmdb_random_end_year,
+                sample_size=self.settings.tmdb_random_sample_size,
+                min_vote_count=self.settings.tmdb_random_min_vote_count,
+                region=self.settings.tmdb_region,
+                excluded_tmdb_ids=remembered_tmdb_ids,
+            )
+            movies = [
+                movie
+                for movie in movies
+                if movie.tmdb_id not in remembered_tmdb_ids
+            ]
+
+            logging.info(
+                "Found %s random TMDb candidate movies (%s remembered movies skipped)",
+                len(movies),
+                len(remembered_tmdb_ids),
+            )
+
+            return self.build_report(movies, memory)
+
         movies = self.tmdb_client.get_rolling_movies(
             lookback_days=self.settings.tmdb_lookback_days,
             lookahead_days=self.settings.tmdb_lookahead_days,
@@ -105,7 +131,11 @@ class DiscoveryPipeline:
 
         return self.build_report(movies)
 
-    def build_report(self, movies: Iterable[TmdbMovie]) -> pd.DataFrame:
+    def build_report(
+        self,
+        movies: Iterable[TmdbMovie],
+        memory: Optional[DiscoveryMemory] = None,
+    ) -> pd.DataFrame:
         rows: list[dict[str, Any]] = []
         seen_release_keys: set[tuple[int, str]] = set()
 
@@ -132,21 +162,30 @@ class DiscoveryPipeline:
             ]
 
             if not releases:
+                outcome = (
+                    "No Prowlarr releases"
+                    if not unique_releases
+                    else "No allowed Prowlarr releases"
+                )
+                self._append_memory(memory, movie, outcome)
                 continue
 
             ant_response = self._search_ant_for_movie(movie)
+            movie_outcomes = []
 
             for release in releases:
                 if not ant_response:
+                    candidate_status = "Available - missing from ANT"
                     rows.append(
                         self._build_report_row(
                             movie=movie,
                             release=release,
                             ant_section="Missing work",
-                            candidate_status="Available - missing from ANT",
+                            candidate_status=candidate_status,
                             info="Film not found on ANT - does not already exist, or title failed to match",
                         )
                     )
+                    movie_outcomes.append(candidate_status)
                     continue
 
                 duplicate_status, duplicate_info = (
@@ -162,6 +201,7 @@ class DiscoveryPipeline:
                 if duplicate_status.startswith("Duplicate") or duplicate_status.startswith(
                     "Banned"
                 ):
+                    movie_outcomes.append(duplicate_status)
                     continue
 
                 rows.append(
@@ -173,6 +213,9 @@ class DiscoveryPipeline:
                         info=duplicate_info,
                     )
                 )
+                movie_outcomes.append(duplicate_status)
+
+            self._append_memory(memory, movie, _summarize_outcomes(movie_outcomes))
 
         return pd.DataFrame(rows, columns=DISCOVERY_REPORT_COLUMNS)
 
@@ -308,6 +351,24 @@ class DiscoveryPipeline:
             "Guid": release.guid,
         }
 
+    def _append_memory(
+        self,
+        memory: Optional[DiscoveryMemory],
+        movie: TmdbMovie,
+        outcome: str,
+    ) -> None:
+        if memory is not None:
+            memory.append_movie(movie, outcome)
+
 
 def _blank_if_none(value: Any) -> Any:
     return "" if value is None else value
+
+
+def _summarize_outcomes(outcomes: Iterable[str]) -> str:
+    unique_outcomes = []
+    for outcome in outcomes:
+        if outcome and outcome not in unique_outcomes:
+            unique_outcomes.append(outcome)
+
+    return "; ".join(unique_outcomes) if unique_outcomes else "No report rows"

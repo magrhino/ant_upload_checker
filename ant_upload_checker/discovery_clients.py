@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import date, timedelta
 import logging
+import random
 import re
 from typing import Any, Iterable, Optional
 
@@ -11,6 +12,7 @@ import requests
 
 
 BYTES_PER_GB = 1073741824
+MAX_TMDB_DISCOVER_PAGES = 500
 
 
 @dataclass(frozen=True)
@@ -125,6 +127,76 @@ class TmdbClient:
                 release_date=movie.release_date,
                 imdb_id=imdb_id,
             )
+
+        return list(movies_by_tmdb_id.values())
+
+    def get_random_movies(
+        self,
+        start_year: int,
+        end_year: int,
+        sample_size: int,
+        min_vote_count: int,
+        region: str,
+        excluded_tmdb_ids: Iterable[int] = (),
+        random_generator: Optional[random.Random] = None,
+    ) -> list[TmdbMovie]:
+        random_source = random_generator or random
+        excluded_ids = set(excluded_tmdb_ids)
+        movies_by_tmdb_id: dict[int, TmdbMovie] = {}
+        max_attempts = max(sample_size * 10, 20)
+
+        for _ in range(max_attempts):
+            if len(movies_by_tmdb_id) >= sample_size:
+                break
+
+            release_year = random_source.randint(start_year, end_year)
+            params = {
+                "include_adult": "false",
+                "include_video": "false",
+                "language": "en-US",
+                "primary_release_year": release_year,
+                "region": region,
+                "sort_by": "popularity.desc",
+                "vote_count.gte": min_vote_count,
+            }
+            first_page = self._get_json("/discover/movie", {**params, "page": 1})
+            total_pages = min(
+                _optional_int(first_page.get("total_pages")) or 1,
+                MAX_TMDB_DISCOVER_PAGES,
+            )
+            total_pages = max(total_pages, 1)
+            random_page = random_source.randint(1, total_pages)
+            if random_page == 1:
+                results = first_page.get("results", [])
+            else:
+                page_json = self._get_json(
+                    "/discover/movie", {**params, "page": random_page}
+                )
+                results = page_json.get("results", [])
+
+            for result in results:
+                if len(movies_by_tmdb_id) >= sample_size:
+                    break
+                if result.get("adult") is True or result.get("video") is True:
+                    continue
+
+                movie = self._tmdb_result_to_movie(result)
+                if (
+                    movie is None
+                    or movie.tmdb_id in excluded_ids
+                    or movie.tmdb_id in movies_by_tmdb_id
+                ):
+                    continue
+
+                imdb_id = self.get_imdb_id(movie.tmdb_id)
+                movies_by_tmdb_id[movie.tmdb_id] = TmdbMovie(
+                    tmdb_id=movie.tmdb_id,
+                    title=movie.title,
+                    original_title=movie.original_title,
+                    year=movie.year,
+                    release_date=movie.release_date,
+                    imdb_id=imdb_id,
+                )
 
         return list(movies_by_tmdb_id.values())
 

@@ -10,6 +10,7 @@ from ant_upload_checker.discovery_clients import (
     parse_release_title,
 )
 from ant_upload_checker.discovery_config import DiscoverySettings
+from ant_upload_checker.discovery_memory import DISCOVERY_MEMORY_COLUMNS
 from ant_upload_checker.discovery_pipeline import (
     DiscoveryPipeline,
     DiscoveryRunInterrupted,
@@ -36,6 +37,28 @@ class FakeTmdbClient:
                 "region": region,
                 "include_trending": include_trending,
                 "max_pages": max_pages,
+            }
+        )
+        return self.movies
+
+    def get_random_movies(
+        self,
+        start_year,
+        end_year,
+        sample_size,
+        min_vote_count,
+        region,
+        excluded_tmdb_ids,
+    ):
+        self.calls.append(
+            {
+                "method": "random",
+                "start_year": start_year,
+                "end_year": end_year,
+                "sample_size": sample_size,
+                "min_vote_count": min_vote_count,
+                "region": region,
+                "excluded_tmdb_ids": set(excluded_tmdb_ids),
             }
         )
         return self.movies
@@ -169,6 +192,167 @@ def test_discovery_pipeline_reports_missing_work_and_potential_variants():
     assert report_df.loc[0, "Candidate status"] == "Available - missing from ANT"
     assert report_df.loc[1, "Candidate status"] == "Uploadable"
     assert "does not already exist" in report_df.loc[1, "Info"]
+
+
+def test_discovery_pipeline_rolling_mode_uses_rolling_tmdb_path():
+    tmdb_client = FakeTmdbClient([TmdbMovie(1, "Movie", "Movie", 2026, "", "")])
+    pipeline = DiscoveryPipeline(
+        make_settings(discovery_mode="rolling"),
+        tmdb_client=tmdb_client,
+        prowlarr_client=FakeProwlarrClient({}),
+        ant_searcher=FakeAntSearcher({}),
+    )
+
+    pipeline.run()
+
+    assert tmdb_client.calls == [
+        {
+            "lookback_days": 30,
+            "lookahead_days": 7,
+            "region": "US",
+            "include_trending": True,
+            "max_pages": 2,
+        }
+    ]
+
+
+def test_discovery_pipeline_random_mode_skips_memory_and_appends_attempts(
+    tmp_path,
+):
+    memory_file_path = tmp_path / "Discovery search history.csv"
+    memory_file_path.write_text(
+        ",".join(DISCOVERY_MEMORY_COLUMNS)
+        + "\n1,tt1,Remembered Movie,2026,2026-05-01,2026-05-07T00:00:00+00:00,Already searched\n",
+        encoding="utf-8",
+    )
+    remembered_movie = TmdbMovie(
+        1, "Remembered Movie", "Remembered Movie", 2026, "2026-05-01", "tt1"
+    )
+    new_movie = TmdbMovie(
+        2, "No Release Movie", "No Release Movie", 1985, "1985-05-01", "tt2"
+    )
+    tmdb_client = FakeTmdbClient([remembered_movie, new_movie])
+    prowlarr_client = FakeProwlarrClient({})
+    pipeline = DiscoveryPipeline(
+        make_settings(
+            discovery_mode="random",
+            output_folder=tmp_path,
+            tmdb_region="CA",
+            tmdb_random_start_year=1970,
+            tmdb_random_end_year=1990,
+            tmdb_random_sample_size=5,
+            tmdb_random_min_vote_count=25,
+            discovery_memory_file=memory_file_path,
+        ),
+        tmdb_client=tmdb_client,
+        prowlarr_client=prowlarr_client,
+        ant_searcher=FakeAntSearcher({}),
+    )
+
+    report_df = pipeline.run()
+
+    assert report_df.empty
+    assert tmdb_client.calls == [
+        {
+            "method": "random",
+            "start_year": 1970,
+            "end_year": 1990,
+            "sample_size": 5,
+            "min_vote_count": 25,
+            "region": "CA",
+            "excluded_tmdb_ids": {1},
+        }
+    ]
+    assert [call["movie"].tmdb_id for call in prowlarr_client.calls] == [2]
+    memory_df = pd.read_csv(memory_file_path)
+    assert list(memory_df["TMDb ID"]) == [1, 2]
+    assert memory_df.loc[1, "IMDb ID"] == "tt2"
+    assert memory_df.loc[1, "Movie title"] == "No Release Movie"
+    assert memory_df.loc[1, "Movie year"] == 1985
+    assert memory_df.loc[1, "Release date"] == "1985-05-01"
+    assert memory_df.loc[1, "Outcome"] == "No Prowlarr releases"
+    assert memory_df.loc[1, "Searched at"]
+
+
+def test_discovery_pipeline_random_mode_creates_memory_file_on_first_write(tmp_path):
+    memory_file_path = tmp_path / "new-history.csv"
+    movie = TmdbMovie(
+        10, "New Memory Movie", "New Memory Movie", 1977, "1977-05-01", "tt10"
+    )
+    pipeline = DiscoveryPipeline(
+        make_settings(
+            discovery_mode="random",
+            output_folder=tmp_path,
+            discovery_memory_file=memory_file_path,
+        ),
+        tmdb_client=FakeTmdbClient([movie]),
+        prowlarr_client=FakeProwlarrClient({}),
+        ant_searcher=FakeAntSearcher({}),
+    )
+
+    pipeline.run()
+
+    memory_df = pd.read_csv(memory_file_path)
+    assert list(memory_df.columns) == DISCOVERY_MEMORY_COLUMNS
+    assert list(memory_df["TMDb ID"]) == [10]
+    assert list(memory_df["Outcome"]) == ["No Prowlarr releases"]
+
+
+def test_discovery_pipeline_random_mode_does_not_remember_prowlarr_outage(
+    tmp_path,
+    caplog,
+):
+    memory_file_path = tmp_path / "Discovery search history.csv"
+    memory_file_path.write_text(
+        ",".join(DISCOVERY_MEMORY_COLUMNS)
+        + "\n1,tt1,Remembered Movie,2026,2026-05-01,2026-05-07T00:00:00+00:00,Already searched\n",
+        encoding="utf-8",
+    )
+    remembered_movie = TmdbMovie(
+        1, "Remembered Movie", "Remembered Movie", 2026, "2026-05-01", "tt1"
+    )
+    down_movie = TmdbMovie(
+        2, "Down Movie", "Down Movie", 1985, "1985-05-01", "tt2"
+    )
+    prowlarr_client = FakeProwlarrClient(
+        {
+            2: RuntimeError(
+                "Prowlarr request failed for /api/v1/search: 502 Bad Gateway"
+            ),
+        },
+        connection_responses=[
+            RuntimeError("Prowlarr request failed for /api/v1/system/status: 502"),
+            RuntimeError("Prowlarr request failed for /api/v1/system/status: 502"),
+            RuntimeError("Prowlarr request failed for /api/v1/system/status: 502"),
+        ],
+    )
+    fake_clock = FakeClock()
+    pipeline = DiscoveryPipeline(
+        make_settings(
+            discovery_mode="random",
+            output_folder=tmp_path,
+            discovery_memory_file=memory_file_path,
+        ),
+        tmdb_client=FakeTmdbClient([remembered_movie, down_movie]),
+        prowlarr_client=prowlarr_client,
+        ant_searcher=FakeAntSearcher({}),
+        sleep_function=fake_clock.sleep,
+        monotonic_function=fake_clock.monotonic,
+        prowlarr_recovery_timeout_seconds=10,
+        prowlarr_recovery_poll_interval_seconds=5,
+    )
+    caplog.set_level(logging.WARNING)
+
+    with pytest.raises(DiscoveryRunInterrupted) as error:
+        pipeline.run()
+
+    assert str(error.value) == "Prowlarr did not recover while searching Down Movie"
+    assert error.value.partial_report_df.empty
+    assert [call["movie"].tmdb_id for call in prowlarr_client.calls] == [2]
+    assert prowlarr_client.connection_calls == 3
+    memory_df = pd.read_csv(memory_file_path)
+    assert list(memory_df["TMDb ID"]) == [1]
+    assert "Prowlarr did not recover within 10 seconds" in caplog.text
 
 
 def test_discovery_pipeline_returns_empty_report_when_no_releases():
@@ -358,21 +542,23 @@ def test_discovery_pipeline_stops_with_partial_report_after_prowlarr_recovery_ti
     assert "Prowlarr did not recover within 10 seconds" in caplog.text
 
 
-def make_settings():
-    return DiscoverySettings(
-        ant_api_key="ant_key",
-        tmdb_bearer_token="tmdb_token",
-        prowlarr_url="http://localhost:9696",
-        prowlarr_api_key="prowlarr_key",
-        output_folder=Path("."),
-        tmdb_lookback_days=30,
-        tmdb_lookahead_days=7,
-        tmdb_region="US",
-        tmdb_include_trending=True,
-        tmdb_max_pages=2,
-        prowlarr_movie_categories=(2000,),
-        prowlarr_result_limit=25,
-    )
+def make_settings(**overrides):
+    values = {
+        "ant_api_key": "ant_key",
+        "tmdb_bearer_token": "tmdb_token",
+        "prowlarr_url": "http://localhost:9696",
+        "prowlarr_api_key": "prowlarr_key",
+        "output_folder": Path("."),
+        "tmdb_lookback_days": 30,
+        "tmdb_lookahead_days": 7,
+        "tmdb_region": "US",
+        "tmdb_include_trending": True,
+        "tmdb_max_pages": 2,
+        "prowlarr_movie_categories": (2000,),
+        "prowlarr_result_limit": 25,
+    }
+    values.update(overrides)
+    return DiscoverySettings(**values)
 
 
 def make_release(title, guid):

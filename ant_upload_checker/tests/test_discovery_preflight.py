@@ -37,6 +37,10 @@ def test_discovery_preflight_checks_env_services_and_output(tmp_path, caplog):
 
     assert "API_KEY: OK - set (length 7)" in caplog.text
     assert "TMDB_BEARER_TOKEN: OK - set (length 62, api_read scope)" in caplog.text
+    assert "DISCOVERY_MODE: OK - rolling" in caplog.text
+    assert "TMDB_RANDOM_SAMPLE_SIZE: OK - 100" in caplog.text
+    assert "DISCOVERY_MEMORY_FILE: OK -" in caplog.text
+    assert "DISCOVERY_MEMORY_FILE write test" not in caplog.text
     assert "OUTPUT_FOLDER write test: OK - folder is writable" in caplog.text
     assert "ANT API: OK - credentials accepted" in caplog.text
     assert "TMDb API: OK - credentials accepted" in caplog.text
@@ -45,6 +49,54 @@ def test_discovery_preflight_checks_env_services_and_output(tmp_path, caplog):
     assert prowlarr_client.calls == 1
     assert ant_searcher.calls == 1
     assert not (tmp_path / ".ant_upload_checker_write_test").exists()
+
+
+def test_discovery_preflight_rolling_mode_skips_invalid_memory_file(tmp_path):
+    memory_directory = tmp_path / "memory-path-is-directory"
+    memory_directory.mkdir()
+    preflight = DiscoveryPreflight(
+        make_settings(tmp_path, discovery_memory_file=memory_directory),
+        tmdb_client=FakeConnectionClient(),
+        prowlarr_client=FakeConnectionClient(),
+        ant_searcher=FakeConnectionClient(),
+    )
+
+    preflight.run()
+
+
+def test_discovery_preflight_random_mode_checks_memory_file(tmp_path, caplog):
+    caplog.set_level(logging.INFO)
+    preflight = DiscoveryPreflight(
+        make_settings(tmp_path, discovery_mode="random"),
+        tmdb_client=FakeConnectionClient(),
+        prowlarr_client=FakeConnectionClient(),
+        ant_searcher=FakeConnectionClient(),
+    )
+
+    preflight.run()
+
+    assert "DISCOVERY_MODE: OK - random" in caplog.text
+    assert "DISCOVERY_MEMORY_FILE write test: OK - parent folder is writable" in caplog.text
+
+
+def test_discovery_preflight_random_mode_rejects_invalid_memory_file(tmp_path):
+    memory_directory = tmp_path / "memory-path-is-directory"
+    memory_directory.mkdir()
+    preflight = DiscoveryPreflight(
+        make_settings(
+            tmp_path,
+            discovery_mode="random",
+            discovery_memory_file=memory_directory,
+        ),
+        tmdb_client=FakeConnectionClient(),
+        prowlarr_client=FakeConnectionClient(),
+        ant_searcher=FakeConnectionClient(),
+    )
+
+    with pytest.raises(RuntimeError) as error:
+        preflight.run()
+
+    assert "- DISCOVERY_MEMORY_FILE: path exists but is not a file" in str(error.value)
 
 
 def test_discovery_preflight_reports_all_service_failures(tmp_path):
@@ -132,18 +184,22 @@ def make_settings(
     tmp_path: Path,
     ant_api_key: str = "ant_key",
     tmdb_bearer_token: str = TMDB_READ_TOKEN,
+    **overrides,
 ) -> DiscoverySettings:
-    return DiscoverySettings(
-        ant_api_key=ant_api_key,
-        tmdb_bearer_token=tmdb_bearer_token,
-        prowlarr_url="http://localhost:9696",
-        prowlarr_api_key="prowlarr_key",
-        output_folder=tmp_path,
-        tmdb_lookback_days=30,
-        tmdb_lookahead_days=7,
-        tmdb_region="US",
-        tmdb_include_trending=True,
-        tmdb_max_pages=2,
-        prowlarr_movie_categories=(2000,),
-        prowlarr_result_limit=25,
-    )
+    values = {
+        "ant_api_key": ant_api_key,
+        "tmdb_bearer_token": tmdb_bearer_token,
+        "prowlarr_url": "http://localhost:9696",
+        "prowlarr_api_key": "prowlarr_key",
+        "output_folder": tmp_path,
+        "tmdb_lookback_days": 30,
+        "tmdb_lookahead_days": 7,
+        "tmdb_region": "US",
+        "tmdb_include_trending": True,
+        "tmdb_max_pages": 2,
+        "discovery_memory_file": tmp_path / "Discovery search history.csv",
+        "prowlarr_movie_categories": (2000,),
+        "prowlarr_result_limit": 25,
+    }
+    values.update(overrides)
+    return DiscoverySettings(**values)

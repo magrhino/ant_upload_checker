@@ -55,7 +55,7 @@ The report is written to `./output/Available works not on ANT.csv`.
 
 ## Optional: discover available movies not on ANT
 
-The `ant-discovery-checker` command can look for recent movies from TMDb, check Prowlarr for matching releases, and report candidates that are available but not currently on ANT. It writes `Available works not on ANT.csv` to the configured output folder.
+The `ant-discovery-checker` command can look for movies from TMDb, check Prowlarr for matching releases, and report candidates that are available but not currently on ANT. It writes `Available works not on ANT.csv` to the configured output folder.
 
 This command does not add movies to Radarr, grab releases, or send anything to a download client.
 
@@ -77,9 +77,21 @@ TMDB_LOOKAHEAD_DAYS=0
 TMDB_REGION=US
 TMDB_INCLUDE_TRENDING=true
 TMDB_MAX_PAGES=10
+DISCOVERY_MODE=rolling
+TMDB_RANDOM_START_YEAR=1900
+TMDB_RANDOM_END_YEAR=2026
+TMDB_RANDOM_SAMPLE_SIZE=100
+TMDB_RANDOM_MIN_VOTE_COUNT=10
+DISCOVERY_MEMORY_FILE=Discovery search history.csv
 PROWLARR_MOVIE_CATEGORIES=2000
 PROWLARR_RESULT_LIMIT=50
 ```
+
+`DISCOVERY_MODE=rolling` is the default. It uses the recent TMDb release window from `TMDB_LOOKBACK_DAYS`, `TMDB_LOOKAHEAD_DAYS`, optional trending results, and `TMDB_MAX_PAGES`.
+
+Set `DISCOVERY_MODE=random` to sample TMDb movies across `TMDB_RANDOM_START_YEAR` through `TMDB_RANDOM_END_YEAR`. Random discovery applies `TMDB_RANDOM_MIN_VOTE_COUNT`, skips adult and video entries, enriches candidates with IMDb IDs, and checks up to `TMDB_RANDOM_SAMPLE_SIZE` movies per run.
+
+Random discovery also keeps a user-readable memory file, `Discovery search history.csv` by default in `OUTPUT_FOLDER`. Each attempted TMDb movie is recorded there with its final outcome, including movies with no Prowlarr releases, so future random runs can avoid searching the same TMDb IDs again.
 
 ## Known issues
 * Non-english films may not be found on ANT if their titles do not match
