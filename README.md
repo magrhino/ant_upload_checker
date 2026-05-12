@@ -48,7 +48,8 @@ Use Docker when you want the discovery checker to run without installing Python 
 3. Deploy and run the checker with one command:
 
     ```bash
-    docker compose run --rm --build ant-discovery-checker
+    mkdir -p output
+    ANT_UPLOAD_CHECKER_UID=$(id -u) ANT_UPLOAD_CHECKER_GID=$(id -g) docker compose run --rm --build ant-discovery-checker
     ```
 
 The report is written to `./output/Available works not on ANT.csv`.

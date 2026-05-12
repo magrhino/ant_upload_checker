@@ -7,8 +7,10 @@ from ant_upload_checker.discovery_clients import (
     ProwlarrClient,
     TmdbClient,
     TmdbMovie,
+    imdb_title_url,
     normalize_imdb_id,
     parse_release_title,
+    tmdb_movie_url,
 )
 
 
@@ -259,6 +261,27 @@ def test_tmdb_client_check_connection_uses_configuration_endpoint():
     assert session.calls[0]["headers"]["Authorization"] == "Bearer tmdb_token"
 
 
+def test_tmdb_client_find_movie_ids_by_imdb_id_uses_movie_results_only():
+    session = FakeSession(
+        [
+            FakeResponse(
+                {
+                    "movie_results": [{"id": 100}, {"id": "101"}, {"id": None}],
+                    "tv_results": [{"id": 200}],
+                    "person_results": [{"id": 300}],
+                }
+            )
+        ]
+    )
+    client = TmdbClient("tmdb_token", session=session)
+
+    movie_ids = client.find_movie_ids_by_imdb_id(123456)
+
+    assert movie_ids == {100, 101}
+    assert session.calls[0]["url"].endswith("/find/tt0123456")
+    assert session.calls[0]["params"] == {"external_source": "imdb_id"}
+
+
 def test_tmdb_client_error_message_omits_request_url():
     session = FakeSession([FakeFailedResponse()])
     client = TmdbClient("tmdb_token", session=session)
@@ -284,7 +307,7 @@ def test_tmdb_client_error_message_includes_response_message():
     )
 
 
-def test_prowlarr_client_search_movie_filters_to_high_confidence_linked_results():
+def test_prowlarr_client_search_movie_filters_to_verified_linked_results():
     session = FakeSession(
         [
             FakeResponse(
@@ -303,7 +326,33 @@ def test_prowlarr_client_search_movie_filters_to_high_confidence_linked_results(
                         "indexer": "Indexer",
                     },
                     {
-                        "guid": "guid-title-year",
+                        "guid": "guid-zero-tmdb-imdb",
+                        "title": "Zero.TMDb.Movie.2026.1080p.WEB-DL.x264-GROUP",
+                        "tmdbId": 0,
+                        "imdbId": 123456,
+                        "indexer": "Indexer",
+                    },
+                    {
+                        "guid": "guid-wrong-tmdb",
+                        "title": "Test.Movie.2026.2160p.BluRay.x265-TEAM",
+                        "tmdbId": 999,
+                        "indexer": "Indexer",
+                    },
+                    {
+                        "guid": "guid-wrong-imdb",
+                        "title": "Test.Movie.2026.2160p.BluRay.x265-TEAM",
+                        "imdbId": "tt9999999",
+                        "indexer": "Indexer",
+                    },
+                    {
+                        "guid": "guid-zero-tmdb-wrong-imdb",
+                        "title": "Wrong.Zero.TMDb.Movie.2026.1080p.WEB-DL.x264-GROUP",
+                        "tmdbId": "0",
+                        "imdbId": "tt9999999",
+                        "indexer": "Indexer",
+                    },
+                    {
+                        "guid": "guid-title-year-only",
                         "title": "Test.Movie.2026.2160p.BluRay.x265-TEAM",
                         "indexer": "Indexer",
                         "size": 2147483648,
@@ -334,21 +383,55 @@ def test_prowlarr_client_search_movie_filters_to_high_confidence_linked_results(
         imdb_id="tt0123456",
     )
 
-    releases = client.search_movie(movie, categories=(2000, 2040), limit=25)
+    releases = client.search_movie(
+        movie,
+        categories=(2000, 2040),
+        limit=25,
+        tmdb_ids_by_imdb_id=lambda imdb_id: (
+            {100} if imdb_id == "tt0123456" else {999}
+        ),
+    )
 
     assert [release.guid for release in releases] == [
         "guid-tmdb",
         "guid-imdb",
-        "guid-title-year",
+        "guid-zero-tmdb-imdb",
     ]
-    assert releases[2].parsed.resolution == "2160p"
-    assert releases[2].parsed.codec == "H265"
-    assert releases[2].parsed.source == "Blu-ray"
-    assert releases[2].parsed.release_group == "team"
-    assert releases[2].size_gb == 2
+    assert releases[2].tmdb_id is None
     assert ("categories", 2000) in session.calls[0]["params"]
     assert ("categories", 2040) in session.calls[0]["params"]
     assert session.calls[0]["headers"]["X-Api-Key"] == "prowlarr_key"
+
+
+def test_prowlarr_client_keeps_imdb_only_results_for_pipeline_verification():
+    session = FakeSession(
+        [
+            FakeResponse(
+                [
+                    {
+                        "guid": "guid-imdb",
+                        "title": "Test.Movie.2026.1080p.WEB-DL.x264-GROUP",
+                        "imdbId": 123456,
+                        "indexer": "Indexer",
+                    }
+                ]
+            )
+        ]
+    )
+    client = ProwlarrClient("http://localhost:9696", "prowlarr_key", session=session)
+    movie = TmdbMovie(
+        tmdb_id=100,
+        title="Test Movie",
+        original_title="Test Movie",
+        year=2026,
+        release_date="2026-05-01",
+        imdb_id="tt0123456",
+    )
+
+    releases = client.search_movie(movie, categories=(2000,), limit=25)
+
+    assert [release.guid for release in releases] == ["guid-imdb"]
+    assert releases[0].imdb_id == "tt0123456"
 
 
 def test_prowlarr_client_check_connection_uses_system_status_endpoint():
@@ -372,5 +455,13 @@ def test_parse_release_title_and_normalize_imdb_id():
     assert parsed.codec == "H264"
     assert parsed.source == "Blu-ray"
     assert parsed.release_group == "group"
-    assert normalize_imdb_id("tt0123456") == "123456"
-    assert normalize_imdb_id(123456) == "123456"
+    assert normalize_imdb_id("tt0123456") == "tt0123456"
+    assert normalize_imdb_id(123456) == "tt0123456"
+    assert normalize_imdb_id("nm0123456") == ""
+
+
+def test_tmdb_and_imdb_url_helpers_use_plain_urls():
+    assert tmdb_movie_url(100) == "https://www.themoviedb.org/movie/100"
+    assert imdb_title_url("tt0123456") == "https://www.imdb.com/title/tt0123456/"
+    assert tmdb_movie_url("") == ""
+    assert imdb_title_url("") == ""
