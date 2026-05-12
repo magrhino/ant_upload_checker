@@ -5,7 +5,7 @@ from datetime import date, timedelta
 import logging
 import random
 import re
-from typing import Any, Iterable, Optional
+from typing import Any, Callable, Iterable, Optional
 
 from guessit import guessit
 import requests
@@ -13,6 +13,7 @@ import requests
 
 BYTES_PER_GB = 1073741824
 MAX_TMDB_DISCOVER_PAGES = 500
+IMDB_ID_MIN_DIGITS = 7
 
 
 @dataclass(frozen=True)
@@ -89,6 +90,8 @@ class TmdbClient:
             "Authorization": _tmdb_authorization_header(bearer_token),
             "accept": "application/json",
         }
+        self._imdb_id_by_tmdb_id: dict[int, str] = {}
+        self._tmdb_ids_by_imdb_id: dict[str, set[int]] = {}
 
     def get_rolling_movies(
         self,
@@ -216,8 +219,37 @@ class TmdbClient:
         return list(movies_by_tmdb_id.values())
 
     def get_imdb_id(self, tmdb_id: int) -> str:
+        if tmdb_id in self._imdb_id_by_tmdb_id:
+            return self._imdb_id_by_tmdb_id[tmdb_id]
+
         response_json = self._get_json(f"/movie/{tmdb_id}/external_ids")
-        return response_json.get("imdb_id") or ""
+        imdb_id = normalize_imdb_id(response_json.get("imdb_id"))
+        self._imdb_id_by_tmdb_id[tmdb_id] = imdb_id
+        return imdb_id
+
+    def find_movie_ids_by_imdb_id(self, imdb_id: Any) -> set[int]:
+        canonical_imdb_id = normalize_imdb_id(imdb_id)
+        if not canonical_imdb_id:
+            return set()
+
+        if canonical_imdb_id in self._tmdb_ids_by_imdb_id:
+            return self._tmdb_ids_by_imdb_id[canonical_imdb_id]
+
+        response_json = self._get_json(
+            f"/find/{canonical_imdb_id}",
+            {"external_source": "imdb_id"},
+        )
+        movie_ids = {
+            tmdb_id
+            for tmdb_id in (
+                _optional_int(result.get("id"))
+                for result in response_json.get("movie_results", [])
+                if isinstance(result, dict)
+            )
+            if tmdb_id is not None
+        }
+        self._tmdb_ids_by_imdb_id[canonical_imdb_id] = movie_ids
+        return movie_ids
 
     def check_connection(self) -> None:
         self._get_json("/configuration")
@@ -284,7 +316,11 @@ class ProwlarrClient:
         }
 
     def search_movie(
-        self, movie: TmdbMovie, categories: Iterable[int], limit: int
+        self,
+        movie: TmdbMovie,
+        categories: Iterable[int],
+        limit: int,
+        tmdb_ids_by_imdb_id: Optional[Callable[[Any], set[int]]] = None,
     ) -> list[ProwlarrRelease]:
         query = f"{movie.title} {movie.year}" if movie.year else movie.title
         params: list[tuple[str, Any]] = [
@@ -302,7 +338,9 @@ class ProwlarrClient:
         releases = [
             self._prowlarr_result_to_release(result)
             for result in response_json
-            if self._is_high_confidence_match(result, movie)
+            if self._is_high_confidence_match(
+                result, movie, tmdb_ids_by_imdb_id
+            )
         ]
 
         return [release for release in releases if release.has_useful_link]
@@ -327,29 +365,27 @@ class ProwlarrClient:
             raise RuntimeError(_request_error_message("Prowlarr", path, err)) from err
 
     def _is_high_confidence_match(
-        self, result: dict[str, Any], movie: TmdbMovie
+        self,
+        result: dict[str, Any],
+        movie: TmdbMovie,
+        tmdb_ids_by_imdb_id: Optional[Callable[[Any], set[int]]] = None,
     ) -> bool:
-        result_tmdb_id = result.get("tmdbId")
-        if result_tmdb_id and int(result_tmdb_id) == movie.tmdb_id:
+        result_tmdb_id = _optional_int(result.get("tmdbId"))
+        result_imdb_id = normalize_imdb_id(result.get("imdbId"))
+
+        if result_tmdb_id is not None:
+            if result_tmdb_id != movie.tmdb_id:
+                return False
+            if movie.imdb_id and result_imdb_id and result_imdb_id != movie.imdb_id:
+                return False
             return True
 
-        if movie.imdb_id and normalize_imdb_id(result.get("imdbId")) == normalize_imdb_id(
-            movie.imdb_id
-        ):
-            return True
+        if result_imdb_id:
+            if tmdb_ids_by_imdb_id is None:
+                return True
+            return movie.tmdb_id in tmdb_ids_by_imdb_id(result_imdb_id)
 
-        parsed_release = parse_release_title(result.get("title") or "")
-        title_matches = normalize_title(parsed_release.title) in {
-            normalize_title(movie.title),
-            normalize_title(movie.original_title),
-        }
-        year_matches = (
-            parsed_release.year is not None
-            and movie.year is not None
-            and parsed_release.year == movie.year
-        )
-
-        return title_matches and year_matches
+        return False
 
     def _prowlarr_result_to_release(self, result: dict[str, Any]) -> ProwlarrRelease:
         return ProwlarrRelease(
@@ -396,8 +432,35 @@ def normalize_imdb_id(imdb_id: Any) -> str:
     if imdb_id in (None, "", 0):
         return ""
 
-    digits = re.sub(r"\D", "", str(imdb_id))
-    return digits.lstrip("0") or digits
+    value = str(imdb_id).strip()
+    tt_match = re.fullmatch(r"(?i)tt(\d+)", value)
+    if tt_match:
+        digits = tt_match.group(1)
+    elif re.fullmatch(r"\d+", value):
+        digits = value
+    else:
+        return ""
+
+    if not digits or not int(digits):
+        return ""
+
+    return f"tt{digits.zfill(IMDB_ID_MIN_DIGITS)}"
+
+
+def tmdb_movie_url(tmdb_id: Any) -> str:
+    normalized_tmdb_id = _optional_int(tmdb_id)
+    if normalized_tmdb_id is None:
+        return ""
+
+    return f"https://www.themoviedb.org/movie/{normalized_tmdb_id}"
+
+
+def imdb_title_url(imdb_id: Any) -> str:
+    canonical_imdb_id = normalize_imdb_id(imdb_id)
+    if not canonical_imdb_id:
+        return ""
+
+    return f"https://www.imdb.com/title/{canonical_imdb_id}/"
 
 
 def _extract_year_from_date(date_value: str) -> Optional[int]:

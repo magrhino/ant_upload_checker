@@ -8,6 +8,7 @@ import pytest
 from ant_upload_checker.discovery_clients import (
     ProwlarrRelease,
     TmdbMovie,
+    normalize_imdb_id,
     parse_release_title,
 )
 from ant_upload_checker.discovery_config import DiscoverySettings
@@ -19,9 +20,11 @@ from ant_upload_checker.discovery_pipeline import (
 
 
 class FakeTmdbClient:
-    def __init__(self, movies):
+    def __init__(self, movies, tmdb_ids_by_imdb_id=None):
         self.movies = movies
         self.calls = []
+        self.tmdb_ids_by_imdb_id = tmdb_ids_by_imdb_id or {}
+        self.imdb_lookup_calls = []
 
     def get_rolling_movies(
         self,
@@ -41,6 +44,11 @@ class FakeTmdbClient:
             }
         )
         return self.movies
+
+    def find_movie_ids_by_imdb_id(self, imdb_id):
+        canonical_imdb_id = normalize_imdb_id(imdb_id)
+        self.imdb_lookup_calls.append(canonical_imdb_id)
+        return self.tmdb_ids_by_imdb_id.get(canonical_imdb_id, set())
 
     def get_random_movies(
         self,
@@ -139,24 +147,28 @@ def test_discovery_pipeline_reports_missing_work_and_potential_variants():
             make_release(
                 "Missing.Movie.2026.1080p.WEB-DL.x264-GROUP",
                 guid="missing-guid",
+                tmdb_id=1,
             )
         ],
         2: [
             make_release(
                 "Variant.Movie.2026.1080p.WEB-DL.x264-GROUP",
                 guid="variant-guid",
+                tmdb_id=2,
             )
         ],
         3: [
             make_release(
                 "Duplicate.Movie.2026.1080p.WEB-DL.x264-GROUP",
                 guid="duplicate-guid",
+                tmdb_id=3,
             )
         ],
         4: [
             make_release(
                 "Banned.Movie.2026.1080p.WEB-DL.x264-YIFY",
                 guid="banned-guid",
+                tmdb_id=4,
             )
         ],
     }
@@ -197,6 +209,109 @@ def test_discovery_pipeline_reports_missing_work_and_potential_variants():
     assert report_df.loc[0, "Candidate status"] == "Available - missing from ANT"
     assert report_df.loc[1, "Candidate status"] == "Uploadable"
     assert "does not already exist" in report_df.loc[1, "Info"]
+
+
+def test_discovery_pipeline_report_rows_include_tmdb_and_imdb_urls():
+    movie = TmdbMovie(
+        100,
+        "Linked Movie",
+        "Linked Movie",
+        2026,
+        "2026-05-01",
+        "tt0123456",
+    )
+    release = make_release(
+        "Linked.Movie.2026.1080p.WEB-DL.x264-GROUP",
+        "linked-guid",
+        tmdb_id=100,
+    )
+    pipeline = DiscoveryPipeline(
+        make_settings(),
+        tmdb_client=FakeTmdbClient([movie]),
+        prowlarr_client=FakeProwlarrClient({100: [release]}),
+        ant_searcher=FakeAntSearcher({}),
+    )
+
+    report_df = pipeline.run()
+
+    assert report_df.loc[0, "TMDb URL"] == "https://www.themoviedb.org/movie/100"
+    assert report_df.loc[0, "IMDb URL"] == "https://www.imdb.com/title/tt0123456/"
+
+
+def test_discovery_pipeline_accepts_imdb_only_release_after_tmdb_reverse_lookup():
+    movie = TmdbMovie(
+        100,
+        "IMDb Linked Movie",
+        "IMDb Linked Movie",
+        2026,
+        "2026-05-01",
+        "tt0123456",
+    )
+    tmdb_client = FakeTmdbClient([movie], {"tt0123456": {100}})
+    release = make_release(
+        "IMDb.Linked.Movie.2026.1080p.WEB-DL.x264-GROUP",
+        "imdb-linked-guid",
+        imdb_id=123456,
+    )
+    pipeline = DiscoveryPipeline(
+        make_settings(),
+        tmdb_client=tmdb_client,
+        prowlarr_client=FakeProwlarrClient({100: [release]}),
+        ant_searcher=FakeAntSearcher({}),
+    )
+
+    report_df = pipeline.run()
+
+    assert list(report_df["Guid"]) == ["imdb-linked-guid"]
+    assert tmdb_client.imdb_lookup_calls == ["tt0123456"]
+
+
+def test_discovery_pipeline_skips_unverified_matches_before_ant_search():
+    movie = TmdbMovie(
+        100,
+        "Verified Movie",
+        "Verified Movie",
+        2026,
+        "2026-05-01",
+        "tt0123456",
+    )
+    ant_searcher = FakeAntSearcher({"Verified Movie": [{"guid": "ant-match"}]})
+    pipeline = DiscoveryPipeline(
+        make_settings(),
+        tmdb_client=FakeTmdbClient([movie], {"tt0765432": {999}}),
+        prowlarr_client=FakeProwlarrClient(
+            {
+                100: [
+                    make_release(
+                        "Wrong.TMDb.Movie.2026.1080p.WEB-DL.x264-GROUP",
+                        "wrong-tmdb-guid",
+                        tmdb_id=999,
+                    ),
+                    make_release(
+                        "Wrong.IMDb.Movie.2026.1080p.WEB-DL.x264-GROUP",
+                        "wrong-imdb-guid",
+                        tmdb_id=100,
+                        imdb_id="tt0999999",
+                    ),
+                    make_release(
+                        "IMDb.Maps.To.Other.Movie.2026.1080p.WEB-DL.x264-GROUP",
+                        "wrong-imdb-only-guid",
+                        imdb_id="tt0765432",
+                    ),
+                    make_release(
+                        "Title.Year.Only.Movie.2026.1080p.WEB-DL.x264-GROUP",
+                        "title-year-only-guid",
+                    ),
+                ]
+            }
+        ),
+        ant_searcher=ant_searcher,
+    )
+
+    report_df = pipeline.run()
+
+    assert report_df.empty
+    assert ant_searcher.calls == []
 
 
 def test_discovery_pipeline_rolling_mode_uses_rolling_tmdb_path():
@@ -379,7 +494,11 @@ def test_discovery_pipeline_returns_empty_report_when_no_releases():
 
 def test_discovery_pipeline_deduplicates_repeated_prowlarr_release_guid():
     movie = TmdbMovie(1, "Missing Movie", "Missing Movie", 2026, "2026-05-01", "tt1")
-    release = make_release("Missing.Movie.2026.1080p.WEB-DL.x264-GROUP", "same-guid")
+    release = make_release(
+        "Missing.Movie.2026.1080p.WEB-DL.x264-GROUP",
+        "same-guid",
+        tmdb_id=1,
+    )
     pipeline = DiscoveryPipeline(
         make_settings(),
         tmdb_client=FakeTmdbClient([movie]),
@@ -407,32 +526,39 @@ def test_discovery_pipeline_filters_disallowed_releases_before_ant_search():
                     make_release(
                         "Mixed.Movie.2026.1080p.CAM.x264-GROUP",
                         "cam-guid",
+                        tmdb_id=1,
                     ),
                     make_release(
                         "Mixed.Movie.2026.1080p.TELESYNC.x264-GROUP",
                         "telesync-guid",
+                        tmdb_id=1,
                     ),
                     make_release(
                         "Mixed.Movie.2026.Sample.1080p.WEB-DL.x264-GROUP",
                         "sample-guid",
+                        tmdb_id=1,
                     ),
                     make_release(
                         "Mixed.Movie.2026.1080p.WEB-DL.x264-SM737",
                         "banned-group-guid",
+                        tmdb_id=1,
                     ),
                     make_release(
                         "Mixed.Movie.2026.1080p.WEB-DL.x264-GROUP",
                         "allowed-guid",
+                        tmdb_id=1,
                     ),
                 ],
                 2: [
                     make_release(
                         "Filtered.Movie.2026.1080p.TELESYNC.x264-GROUP",
                         "filtered-telesync-guid",
+                        tmdb_id=2,
                     ),
                     make_release(
                         "Filtered.Movie.2026.1080p.WEB-DL.x264-YIFY",
                         "filtered-banned-group-guid",
+                        tmdb_id=2,
                     ),
                 ],
             }
@@ -454,7 +580,13 @@ def test_discovery_pipeline_recovers_after_prowlarr_search_failure(caplog):
     ]
     prowlarr_client = FakeProwlarrClient(
         {
-            1: [make_release("First.Movie.2026.1080p.WEB-DL.x264-GROUP", "first-guid")],
+            1: [
+                make_release(
+                    "First.Movie.2026.1080p.WEB-DL.x264-GROUP",
+                    "first-guid",
+                    tmdb_id=1,
+                )
+            ],
             2: (
                 RuntimeError(
                     "Prowlarr request failed for /api/v1/search: 502 Bad Gateway"
@@ -463,10 +595,17 @@ def test_discovery_pipeline_recovers_after_prowlarr_search_failure(caplog):
                     make_release(
                         "Recovered.Movie.2026.1080p.WEB-DL.x264-GROUP",
                         "recovered-guid",
+                        tmdb_id=2,
                     )
                 ],
             ),
-            3: [make_release("Third.Movie.2026.1080p.WEB-DL.x264-GROUP", "third-guid")],
+            3: [
+                make_release(
+                    "Third.Movie.2026.1080p.WEB-DL.x264-GROUP",
+                    "third-guid",
+                    tmdb_id=3,
+                )
+            ],
         }
     )
     fake_clock = FakeClock()
@@ -510,11 +649,23 @@ def test_discovery_pipeline_stops_with_partial_report_after_prowlarr_recovery_ti
     ]
     prowlarr_client = FakeProwlarrClient(
         {
-            1: [make_release("First.Movie.2026.1080p.WEB-DL.x264-GROUP", "first-guid")],
+            1: [
+                make_release(
+                    "First.Movie.2026.1080p.WEB-DL.x264-GROUP",
+                    "first-guid",
+                    tmdb_id=1,
+                )
+            ],
             2: RuntimeError(
                 "Prowlarr request failed for /api/v1/search: 502 Bad Gateway"
             ),
-            3: [make_release("Third.Movie.2026.1080p.WEB-DL.x264-GROUP", "third-guid")],
+            3: [
+                make_release(
+                    "Third.Movie.2026.1080p.WEB-DL.x264-GROUP",
+                    "third-guid",
+                    tmdb_id=3,
+                )
+            ],
         },
         connection_responses=[
             RuntimeError("Prowlarr request failed for /api/v1/system/status: 502"),
@@ -569,7 +720,7 @@ def make_settings(**overrides):
     return DiscoverySettings(**values)
 
 
-def make_release(title, guid):
+def make_release(title, guid, tmdb_id=None, imdb_id=""):
     return ProwlarrRelease(
         guid=guid,
         title=title,
@@ -582,7 +733,7 @@ def make_release(title, guid):
         download_url="",
         info_url="https://example.test/info",
         magnet_url="",
-        tmdb_id=None,
-        imdb_id="",
+        tmdb_id=tmdb_id,
+        imdb_id=normalize_imdb_id(imdb_id),
         parsed=parse_release_title(title),
     )

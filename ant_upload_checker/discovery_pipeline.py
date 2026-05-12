@@ -12,6 +12,8 @@ from ant_upload_checker.discovery_clients import (
     TmdbClient,
     TmdbMovie,
     get_rolling_release_window,
+    imdb_title_url,
+    tmdb_movie_url,
 )
 from ant_upload_checker.discovery_config import DiscoverySettings
 from ant_upload_checker.discovery_memory import DiscoveryMemory
@@ -25,7 +27,9 @@ DISCOVERY_REPORT_COLUMNS = [
     "Candidate status",
     "Info",
     "TMDb ID",
+    "TMDb URL",
     "IMDb ID",
+    "IMDb URL",
     "Movie title",
     "Original title",
     "Movie year",
@@ -162,18 +166,24 @@ class DiscoveryPipeline:
 
                 seen_release_keys.add(release_key)
                 unique_releases.append(release)
-            releases = [
+            verified_releases = [
                 release
                 for release in unique_releases
+                if self._is_verified_release_match(movie, release)
+            ]
+            releases = [
+                release
+                for release in verified_releases
                 if not self._is_disallowed_release(release)
             ]
 
             if not releases:
-                outcome = (
-                    "No Prowlarr releases"
-                    if not unique_releases
-                    else "No allowed Prowlarr releases"
-                )
+                if not unique_releases:
+                    outcome = "No Prowlarr releases"
+                elif not verified_releases:
+                    outcome = "No verified Prowlarr releases"
+                else:
+                    outcome = "No allowed Prowlarr releases"
                 self._append_memory(memory, movie, outcome)
                 continue
 
@@ -312,6 +322,23 @@ class DiscoveryPipeline:
             release.title, release.parsed.source, release.parsed.release_group
         )
 
+    def _is_verified_release_match(
+        self, movie: TmdbMovie, release: ProwlarrRelease
+    ) -> bool:
+        if release.tmdb_id is not None:
+            if release.tmdb_id != movie.tmdb_id:
+                return False
+            if movie.imdb_id and release.imdb_id and release.imdb_id != movie.imdb_id:
+                return False
+            return True
+
+        if release.imdb_id:
+            return movie.tmdb_id in self.tmdb_client.find_movie_ids_by_imdb_id(
+                release.imdb_id
+            )
+
+        return False
+
     def _release_key(self, movie: TmdbMovie, release: ProwlarrRelease) -> tuple[int, str]:
         return (
             movie.tmdb_id,
@@ -334,7 +361,9 @@ class DiscoveryPipeline:
             "Candidate status": candidate_status,
             "Info": info,
             "TMDb ID": movie.tmdb_id,
+            "TMDb URL": tmdb_movie_url(movie.tmdb_id),
             "IMDb ID": movie.imdb_id,
+            "IMDb URL": imdb_title_url(movie.imdb_id),
             "Movie title": movie.title,
             "Original title": movie.original_title,
             "Movie year": movie.year or "",
