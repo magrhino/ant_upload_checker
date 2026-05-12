@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import date, timedelta
 import logging
+import random
 import re
 from typing import Any, Iterable, Optional
 
@@ -11,6 +12,7 @@ import requests
 
 
 BYTES_PER_GB = 1073741824
+MAX_TMDB_DISCOVER_PAGES = 500
 
 
 @dataclass(frozen=True)
@@ -67,6 +69,13 @@ class ProwlarrRelease:
         )
 
 
+def get_rolling_release_window(
+    lookback_days: int, lookahead_days: int, today: Optional[date] = None
+) -> tuple[date, date]:
+    today = today or date.today()
+    return today - timedelta(days=lookback_days), today + timedelta(days=lookahead_days)
+
+
 class TmdbClient:
     def __init__(
         self,
@@ -77,7 +86,7 @@ class TmdbClient:
         self.base_url = base_url.rstrip("/")
         self.session = session or requests.Session()
         self.headers = {
-            "Authorization": f"Bearer {bearer_token}",
+            "Authorization": _tmdb_authorization_header(bearer_token),
             "accept": "application/json",
         }
 
@@ -90,9 +99,9 @@ class TmdbClient:
         max_pages: int,
         today: Optional[date] = None,
     ) -> list[TmdbMovie]:
-        today = today or date.today()
-        start_date = today - timedelta(days=lookback_days)
-        end_date = today + timedelta(days=lookahead_days)
+        start_date, end_date = get_rolling_release_window(
+            lookback_days, lookahead_days, today
+        )
 
         params = {
             "include_adult": "false",
@@ -128,9 +137,90 @@ class TmdbClient:
 
         return list(movies_by_tmdb_id.values())
 
+    def get_random_movies(
+        self,
+        start_year: int,
+        end_year: int,
+        sample_size: int,
+        min_vote_count: int,
+        region: str,
+        excluded_tmdb_ids: Iterable[int] = (),
+        random_generator: Optional[random.Random] = None,
+        excluded_release_date_start: Optional[date] = None,
+        excluded_release_date_end: Optional[date] = None,
+    ) -> list[TmdbMovie]:
+        random_source = random_generator or random
+        excluded_ids = set(excluded_tmdb_ids)
+        movies_by_tmdb_id: dict[int, TmdbMovie] = {}
+        max_attempts = max(sample_size * 10, 20)
+
+        for _ in range(max_attempts):
+            if len(movies_by_tmdb_id) >= sample_size:
+                break
+
+            release_year = random_source.randint(start_year, end_year)
+            params = {
+                "include_adult": "false",
+                "include_video": "false",
+                "language": "en-US",
+                "primary_release_year": release_year,
+                "region": region,
+                "sort_by": "popularity.desc",
+                "vote_count.gte": min_vote_count,
+            }
+            first_page = self._get_json("/discover/movie", {**params, "page": 1})
+            total_pages = min(
+                _optional_int(first_page.get("total_pages")) or 1,
+                MAX_TMDB_DISCOVER_PAGES,
+            )
+            total_pages = max(total_pages, 1)
+            random_page = random_source.randint(1, total_pages)
+            if random_page == 1:
+                results = first_page.get("results", [])
+            else:
+                page_json = self._get_json(
+                    "/discover/movie", {**params, "page": random_page}
+                )
+                results = page_json.get("results", [])
+
+            for result in results:
+                if len(movies_by_tmdb_id) >= sample_size:
+                    break
+                if result.get("adult") is True or result.get("video") is True:
+                    continue
+                if _is_release_date_in_window(
+                    result.get("release_date") or "",
+                    excluded_release_date_start,
+                    excluded_release_date_end,
+                ):
+                    continue
+
+                movie = self._tmdb_result_to_movie(result)
+                if (
+                    movie is None
+                    or movie.tmdb_id in excluded_ids
+                    or movie.tmdb_id in movies_by_tmdb_id
+                ):
+                    continue
+
+                imdb_id = self.get_imdb_id(movie.tmdb_id)
+                movies_by_tmdb_id[movie.tmdb_id] = TmdbMovie(
+                    tmdb_id=movie.tmdb_id,
+                    title=movie.title,
+                    original_title=movie.original_title,
+                    year=movie.year,
+                    release_date=movie.release_date,
+                    imdb_id=imdb_id,
+                )
+
+        return list(movies_by_tmdb_id.values())
+
     def get_imdb_id(self, tmdb_id: int) -> str:
         response_json = self._get_json(f"/movie/{tmdb_id}/external_ids")
         return response_json.get("imdb_id") or ""
+
+    def check_connection(self) -> None:
+        self._get_json("/configuration")
 
     def _get_paged_results(
         self, path: str, params: dict[str, Any], max_pages: int
@@ -159,7 +249,7 @@ class TmdbClient:
             response.raise_for_status()
             return response.json()
         except requests.exceptions.RequestException as err:
-            raise RuntimeError(f"TMDb request failed for {path}: {err}") from err
+            raise RuntimeError(_request_error_message("TMDb", path, err)) from err
 
     def _tmdb_result_to_movie(self, result: dict[str, Any]) -> Optional[TmdbMovie]:
         tmdb_id = result.get("id")
@@ -217,6 +307,9 @@ class ProwlarrClient:
 
         return [release for release in releases if release.has_useful_link]
 
+    def check_connection(self) -> None:
+        self._get_json("/api/v1/system/status")
+
     def _get_json(
         self, path: str, params: Optional[list[tuple[str, Any]]] = None
     ) -> Any:
@@ -231,7 +324,7 @@ class ProwlarrClient:
             response.raise_for_status()
             return response.json()
         except requests.exceptions.RequestException as err:
-            raise RuntimeError(f"Prowlarr request failed for {path}: {err}") from err
+            raise RuntimeError(_request_error_message("Prowlarr", path, err)) from err
 
     def _is_high_confidence_match(
         self, result: dict[str, Any], movie: TmdbMovie
@@ -308,10 +401,30 @@ def normalize_imdb_id(imdb_id: Any) -> str:
 
 
 def _extract_year_from_date(date_value: str) -> Optional[int]:
-    if re.match(r"^\d{4}-\d{2}-\d{2}$", date_value):
-        return int(date_value[:4])
+    parsed_date = _date_from_iso_date(date_value)
+    if parsed_date is not None:
+        return parsed_date.year
 
     return None
+
+
+def _is_release_date_in_window(
+    date_value: str,
+    start_date: Optional[date],
+    end_date: Optional[date],
+) -> bool:
+    if start_date is None or end_date is None:
+        return False
+
+    parsed_date = _date_from_iso_date(date_value)
+    return parsed_date is not None and start_date <= parsed_date <= end_date
+
+
+def _date_from_iso_date(date_value: str) -> Optional[date]:
+    if not re.match(r"^\d{4}-\d{2}-\d{2}$", date_value):
+        return None
+
+    return date.fromisoformat(date_value)
 
 
 def _optional_int(value: Any) -> Optional[int]:
@@ -332,3 +445,48 @@ def _as_string(value: Any) -> str:
         return ", ".join(str(item) for item in value)
 
     return str(value)
+
+
+def _request_error_message(
+    service_name: str, path: str, err: requests.exceptions.RequestException
+) -> str:
+    response = getattr(err, "response", None)
+    if response is None:
+        return f"{service_name} request failed for {path}: {err.__class__.__name__}"
+
+    reason = getattr(response, "reason", "") or ""
+    status = getattr(response, "status_code", "")
+    detail = " ".join(str(part) for part in [status, reason] if part)
+    if not detail:
+        detail = err.__class__.__name__
+
+    response_message = _response_error_message(response)
+    if response_message:
+        detail = f"{detail} ({response_message})"
+
+    return f"{service_name} request failed for {path}: {detail}"
+
+
+def _response_error_message(response) -> str:
+    try:
+        response_json = response.json()
+    except (AttributeError, ValueError):
+        return ""
+
+    if not isinstance(response_json, dict):
+        return ""
+
+    for key in ("status_message", "message", "error", "errorMessage"):
+        value = response_json.get(key)
+        if isinstance(value, str):
+            return value
+
+    return ""
+
+
+def _tmdb_authorization_header(bearer_token: str) -> str:
+    bearer_token = bearer_token.strip()
+    if bearer_token.lower().startswith("bearer "):
+        return bearer_token
+
+    return f"Bearer {bearer_token}"

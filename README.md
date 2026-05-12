@@ -55,7 +55,7 @@ The report is written to `./output/Available works not on ANT.csv`.
 
 ## Optional: discover available movies not on ANT
 
-The `ant-discovery-checker` command can look for recent movies from TMDb, check Prowlarr for matching releases, and report candidates that are available but not currently on ANT. It writes `Available works not on ANT.csv` to the configured output folder.
+The `ant-discovery-checker` command can look for movies from TMDb, check Prowlarr for matching releases, and report candidates that are available but not currently on ANT. It writes `Available works not on ANT.csv` to the configured output folder.
 
 This command does not add movies to Radarr, grab releases, or send anything to a download client.
 
@@ -77,9 +77,40 @@ TMDB_LOOKAHEAD_DAYS=0
 TMDB_REGION=US
 TMDB_INCLUDE_TRENDING=true
 TMDB_MAX_PAGES=10
+DISCOVERY_MODE=rolling
+TMDB_RANDOM_START_YEAR=1900
+TMDB_RANDOM_END_YEAR=2026
+TMDB_RANDOM_SAMPLE_SIZE=100
+TMDB_RANDOM_MIN_VOTE_COUNT=10
+DISCOVERY_MEMORY_FILE=Discovery search history.csv
 PROWLARR_MOVIE_CATEGORIES=2000
 PROWLARR_RESULT_LIMIT=50
 ```
+
+Discovery mode options:
+
+| `DISCOVERY_MODE` value | What it searches | Related settings |
+|---|---|---|
+| `rolling` | Default. Checks movies in the current TMDb release window, plus optional weekly trending results. | `TMDB_LOOKBACK_DAYS`, `TMDB_LOOKAHEAD_DAYS`, `TMDB_REGION`, `TMDB_INCLUDE_TRENDING`, `TMDB_MAX_PAGES` |
+| `random` | Samples TMDb movies across a year range, excluding movies in the current rolling window and movies already recorded in the memory file. It skips adult/video entries, applies the minimum vote count, enriches candidates with IMDb IDs, and checks up to the sample size each run. | `TMDB_RANDOM_START_YEAR`, `TMDB_RANDOM_END_YEAR`, `TMDB_RANDOM_SAMPLE_SIZE`, `TMDB_RANDOM_MIN_VOTE_COUNT`, `DISCOVERY_MEMORY_FILE`, plus `TMDB_LOOKBACK_DAYS`, `TMDB_LOOKAHEAD_DAYS`, and `TMDB_REGION` |
+
+Discovery setting reference:
+
+| Setting | Default | Description |
+|---|---|---|
+| `TMDB_LOOKBACK_DAYS` | `90` | Start the rolling release window this many days before today. Random mode also uses this window to avoid current releases. |
+| `TMDB_LOOKAHEAD_DAYS` | `0` | End the rolling release window this many days after today. Random mode also uses this window to avoid current releases. |
+| `TMDB_REGION` | `US` | TMDb release/search region. |
+| `TMDB_INCLUDE_TRENDING` | `true` | Include TMDb weekly trending movies in rolling mode. Accepted true values are `1`, `true`, `yes`, and `y`; accepted false values are `0`, `false`, `no`, and `n`. |
+| `TMDB_MAX_PAGES` | `10` | Maximum TMDb discover pages to read in rolling mode. |
+| `DISCOVERY_MODE` | `rolling` | Discovery strategy. Use `rolling` or `random`. |
+| `TMDB_RANDOM_START_YEAR` | `1900` | Earliest release year used by random mode. |
+| `TMDB_RANDOM_END_YEAR` | Current year | Latest release year used by random mode. |
+| `TMDB_RANDOM_SAMPLE_SIZE` | `100` | Maximum number of TMDb movies random mode checks per run. |
+| `TMDB_RANDOM_MIN_VOTE_COUNT` | `10` | Minimum TMDb vote count required for random mode candidates. |
+| `DISCOVERY_MEMORY_FILE` | `Discovery search history.csv` in `OUTPUT_FOLDER` | Random mode memory CSV. Relative paths are resolved inside `OUTPUT_FOLDER`; absolute paths are used as provided. |
+| `PROWLARR_MOVIE_CATEGORIES` | `2000` | Comma-separated Prowlarr category IDs to search. |
+| `PROWLARR_RESULT_LIMIT` | `50` | Maximum Prowlarr results to request per movie. |
 
 ## Known issues
 * Non-english films may not be found on ANT if their titles do not match

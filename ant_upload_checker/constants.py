@@ -57,6 +57,7 @@ BANNED_GROUPS = [
     "santi",
     "sicfoi",
     "spasm",
+    "sm737",
     "spdvd",
     "stuttershit",
     "tbs",

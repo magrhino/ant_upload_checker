@@ -1,7 +1,7 @@
 from typing import Any, Union
 from pathlib import Path
 import pandas as pd
-from ant_upload_checker import constants
+from ant_upload_checker.release_policy import is_banned_release_group
 
 
 class DupeChecker:
@@ -12,7 +12,6 @@ class DupeChecker:
             "Uploadable - potentially",
             "Film not found on ANT - does not already exist, or title failed to match",
         )
-        self.banned_groups = constants.BANNED_GROUPS
 
     def check_if_films_can_be_uploaded(self) -> pd.DataFrame:
         dupe_checked_films = self.films_to_dupe_check.copy()
@@ -57,8 +56,7 @@ class DupeChecker:
         if not api_response:
             return self.not_found_message
 
-        # Retain lower() to account for previous film list versions
-        if release_group.lower() in self.banned_groups:
+        if is_banned_release_group(release_group):
             return (
                 "Banned",
                 f"Release group '{release_group}' is banned from ANT - do not upload",
@@ -87,8 +85,7 @@ class DupeChecker:
         if not api_response:
             return self.not_found_message
 
-        # Retain lower() to account for previous film list versions
-        if release_group.lower() in self.banned_groups:
+        if is_banned_release_group(release_group):
             return (
                 "Banned",
                 f"Release group '{release_group}' is banned from ANT - do not upload",

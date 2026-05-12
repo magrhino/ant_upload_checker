@@ -1,20 +1,23 @@
 from __future__ import annotations
 
 import logging
-from typing import Any, Iterable, Optional
+import time
+from typing import Any, Callable, Iterable, Optional
 
 import pandas as pd
 
-from ant_upload_checker import constants
 from ant_upload_checker.discovery_clients import (
     ProwlarrClient,
     ProwlarrRelease,
     TmdbClient,
     TmdbMovie,
+    get_rolling_release_window,
 )
 from ant_upload_checker.discovery_config import DiscoverySettings
+from ant_upload_checker.discovery_memory import DiscoveryMemory
 from ant_upload_checker.dupe_checker import DupeChecker
 from ant_upload_checker.film_searcher import FilmSearcher
+from ant_upload_checker.release_policy import is_disallowed_discovery_release
 
 
 DISCOVERY_REPORT_COLUMNS = [
@@ -47,6 +50,16 @@ DISCOVERY_REPORT_COLUMNS = [
 ]
 
 
+class DiscoveryRunInterrupted(RuntimeError):
+    def __init__(self, message: str, partial_report_df: pd.DataFrame):
+        super().__init__(message)
+        self.partial_report_df = partial_report_df
+
+
+class ProwlarrRecoveryFailed(RuntimeError):
+    pass
+
+
 class DiscoveryPipeline:
     def __init__(
         self,
@@ -54,6 +67,12 @@ class DiscoveryPipeline:
         tmdb_client: Optional[TmdbClient] = None,
         prowlarr_client: Optional[ProwlarrClient] = None,
         ant_searcher: Optional[FilmSearcher] = None,
+        *,
+        sleep_function: Callable[[float], None] = time.sleep,
+        monotonic_function: Callable[[], float] = time.monotonic,
+        prowlarr_recovery_initial_sleep_seconds: float = 30,
+        prowlarr_recovery_timeout_seconds: float = 60,
+        prowlarr_recovery_poll_interval_seconds: float = 5,
     ):
         self.settings = settings
         self.tmdb_client = tmdb_client or TmdbClient(settings.tmdb_bearer_token)
@@ -65,9 +84,48 @@ class DiscoveryPipeline:
             pd.DataFrame(), settings.ant_api_key
         )
         self.dupe_checker = DupeChecker(pd.DataFrame())
-        self.banned_groups = set(constants.BANNED_GROUPS)
+        self.sleep_function = sleep_function
+        self.monotonic_function = monotonic_function
+        self.prowlarr_recovery_initial_sleep_seconds = (
+            prowlarr_recovery_initial_sleep_seconds
+        )
+        self.prowlarr_recovery_timeout_seconds = prowlarr_recovery_timeout_seconds
+        self.prowlarr_recovery_poll_interval_seconds = (
+            prowlarr_recovery_poll_interval_seconds
+        )
 
     def run(self) -> pd.DataFrame:
+        if self.settings.discovery_mode == "random":
+            memory = DiscoveryMemory(self.settings.discovery_memory_file)
+            remembered_tmdb_ids = memory.load_tmdb_ids()
+            rolling_window_start, rolling_window_end = get_rolling_release_window(
+                self.settings.tmdb_lookback_days,
+                self.settings.tmdb_lookahead_days,
+            )
+            movies = self.tmdb_client.get_random_movies(
+                start_year=self.settings.tmdb_random_start_year,
+                end_year=self.settings.tmdb_random_end_year,
+                sample_size=self.settings.tmdb_random_sample_size,
+                min_vote_count=self.settings.tmdb_random_min_vote_count,
+                region=self.settings.tmdb_region,
+                excluded_tmdb_ids=remembered_tmdb_ids,
+                excluded_release_date_start=rolling_window_start,
+                excluded_release_date_end=rolling_window_end,
+            )
+            movies = [
+                movie
+                for movie in movies
+                if movie.tmdb_id not in remembered_tmdb_ids
+            ]
+
+            logging.info(
+                "Found %s random TMDb candidate movies (%s remembered movies skipped)",
+                len(movies),
+                len(remembered_tmdb_ids),
+            )
+
+            return self.build_report(movies, memory)
+
         movies = self.tmdb_client.get_rolling_movies(
             lookback_days=self.settings.tmdb_lookback_days,
             lookahead_days=self.settings.tmdb_lookahead_days,
@@ -80,16 +138,22 @@ class DiscoveryPipeline:
 
         return self.build_report(movies)
 
-    def build_report(self, movies: Iterable[TmdbMovie]) -> pd.DataFrame:
+    def build_report(
+        self,
+        movies: Iterable[TmdbMovie],
+        memory: Optional[DiscoveryMemory] = None,
+    ) -> pd.DataFrame:
         rows: list[dict[str, Any]] = []
         seen_release_keys: set[tuple[int, str]] = set()
 
         for movie in movies:
-            releases = self.prowlarr_client.search_movie(
-                movie,
-                self.settings.prowlarr_movie_categories,
-                self.settings.prowlarr_result_limit,
-            )
+            try:
+                releases = self._search_prowlarr_for_movie(movie)
+            except ProwlarrRecoveryFailed as err:
+                raise DiscoveryRunInterrupted(
+                    str(err), self._rows_to_report_df(rows)
+                ) from err
+
             unique_releases = []
             for release in releases:
                 release_key = self._release_key(movie, release)
@@ -98,27 +162,37 @@ class DiscoveryPipeline:
 
                 seen_release_keys.add(release_key)
                 unique_releases.append(release)
-            releases = unique_releases
+            releases = [
+                release
+                for release in unique_releases
+                if not self._is_disallowed_release(release)
+            ]
 
             if not releases:
+                outcome = (
+                    "No Prowlarr releases"
+                    if not unique_releases
+                    else "No allowed Prowlarr releases"
+                )
+                self._append_memory(memory, movie, outcome)
                 continue
 
             ant_response = self._search_ant_for_movie(movie)
+            movie_outcomes = []
 
             for release in releases:
-                if self._is_banned_release(release):
-                    continue
-
                 if not ant_response:
+                    candidate_status = "Available - missing from ANT"
                     rows.append(
                         self._build_report_row(
                             movie=movie,
                             release=release,
                             ant_section="Missing work",
-                            candidate_status="Available - missing from ANT",
+                            candidate_status=candidate_status,
                             info="Film not found on ANT - does not already exist, or title failed to match",
                         )
                     )
+                    movie_outcomes.append(candidate_status)
                     continue
 
                 duplicate_status, duplicate_info = (
@@ -134,6 +208,7 @@ class DiscoveryPipeline:
                 if duplicate_status.startswith("Duplicate") or duplicate_status.startswith(
                     "Banned"
                 ):
+                    movie_outcomes.append(duplicate_status)
                     continue
 
                 rows.append(
@@ -145,8 +220,77 @@ class DiscoveryPipeline:
                         info=duplicate_info,
                     )
                 )
+                movie_outcomes.append(duplicate_status)
+
+            self._append_memory(memory, movie, _summarize_outcomes(movie_outcomes))
 
         return pd.DataFrame(rows, columns=DISCOVERY_REPORT_COLUMNS)
+
+    def _search_prowlarr_for_movie(self, movie: TmdbMovie) -> list[ProwlarrRelease]:
+        try:
+            return self._call_prowlarr_search(movie)
+        except RuntimeError as err:
+            logging.warning(
+                "Prowlarr search failed for %s: %s",
+                movie.title,
+                err,
+            )
+
+        logging.warning(
+            "Sleeping %.0f seconds before checking whether Prowlarr has recovered...",
+            self.prowlarr_recovery_initial_sleep_seconds,
+        )
+        self.sleep_function(self.prowlarr_recovery_initial_sleep_seconds)
+
+        if not self._wait_for_prowlarr_recovery():
+            raise ProwlarrRecoveryFailed(
+                f"Prowlarr did not recover while searching {movie.title}"
+            )
+
+        logging.info("Prowlarr recovered; retrying %s...", movie.title)
+        try:
+            return self._call_prowlarr_search(movie)
+        except RuntimeError as err:
+            raise ProwlarrRecoveryFailed(
+                f"Prowlarr recovered but retry failed for {movie.title}: {err}"
+            ) from err
+
+    def _call_prowlarr_search(self, movie: TmdbMovie) -> list[ProwlarrRelease]:
+        return self.prowlarr_client.search_movie(
+            movie,
+            self.settings.prowlarr_movie_categories,
+            self.settings.prowlarr_result_limit,
+        )
+
+    def _wait_for_prowlarr_recovery(self) -> bool:
+        deadline = (
+            self.monotonic_function() + self.prowlarr_recovery_timeout_seconds
+        )
+
+        while True:
+            try:
+                self.prowlarr_client.check_connection()
+                return True
+            except RuntimeError as err:
+                current_time = self.monotonic_function()
+                if current_time >= deadline:
+                    logging.error(
+                        "Prowlarr did not recover within %.0f seconds: %s",
+                        self.prowlarr_recovery_timeout_seconds,
+                        err,
+                    )
+                    return False
+
+                sleep_seconds = min(
+                    self.prowlarr_recovery_poll_interval_seconds,
+                    deadline - current_time,
+                )
+                logging.warning(
+                    "Prowlarr is still unavailable: %s. Checking again in %.0f seconds...",
+                    err,
+                    sleep_seconds,
+                )
+                self.sleep_function(sleep_seconds)
 
     def _search_ant_for_movie(self, movie: TmdbMovie) -> list[dict[str, Any]]:
         titles = [movie.title, movie.original_title]
@@ -163,14 +307,19 @@ class DiscoveryPipeline:
 
         return []
 
-    def _is_banned_release(self, release: ProwlarrRelease) -> bool:
-        return release.parsed.release_group.lower() in self.banned_groups
+    def _is_disallowed_release(self, release: ProwlarrRelease) -> bool:
+        return is_disallowed_discovery_release(
+            release.title, release.parsed.source, release.parsed.release_group
+        )
 
     def _release_key(self, movie: TmdbMovie, release: ProwlarrRelease) -> tuple[int, str]:
         return (
             movie.tmdb_id,
             release.guid or f"{release.indexer}:{release.title}",
         )
+
+    def _rows_to_report_df(self, rows: list[dict[str, Any]]) -> pd.DataFrame:
+        return pd.DataFrame(rows, columns=DISCOVERY_REPORT_COLUMNS)
 
     def _build_report_row(
         self,
@@ -209,6 +358,24 @@ class DiscoveryPipeline:
             "Guid": release.guid,
         }
 
+    def _append_memory(
+        self,
+        memory: Optional[DiscoveryMemory],
+        movie: TmdbMovie,
+        outcome: str,
+    ) -> None:
+        if memory is not None:
+            memory.append_movie(movie, outcome)
+
 
 def _blank_if_none(value: Any) -> Any:
     return "" if value is None else value
+
+
+def _summarize_outcomes(outcomes: Iterable[str]) -> str:
+    unique_outcomes = []
+    for outcome in outcomes:
+        if outcome and outcome not in unique_outcomes:
+            unique_outcomes.append(outcome)
+
+    return "; ".join(unique_outcomes) if unique_outcomes else "No report rows"

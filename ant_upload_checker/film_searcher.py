@@ -172,6 +172,26 @@ class FilmSearcher:
 
         return self.search_for_film_title_on_ant(cleaned_film_title)
 
+    def check_connection(self) -> None:
+        payload = {
+            "api_key": self.api_key,
+            "q": "ant-upload-checker-preflight",
+            "t": "movie",
+            "o": "json",
+        }
+
+        try:
+            response = self.session.get(self.ant_url, params=payload, timeout=30)
+            response.raise_for_status()
+            response_json = response.json()
+        except requests.exceptions.RequestException as err:
+            raise RuntimeError(_ant_startup_error_message(err)) from err
+
+        if "response" not in response_json:
+            raise RuntimeError(
+                "ANT request returned an unexpected startup check response"
+            )
+
     @sleep_and_retry
     @limits(calls=1, period=2)
     def search_for_film_title_on_ant(self, film_title: str) -> list[dict[str, Any]]:
@@ -200,7 +220,7 @@ class FilmSearcher:
         except requests.exceptions.HTTPError as err:
             logging.error(
                 "HTTP Error: %s",
-                err,
+                _ant_runtime_error_message(err),
             )
             if response.status_code == 429:
                 logging.error(
@@ -208,20 +228,63 @@ class FilmSearcher:
                 )
             elif response.status_code == 403:
                 logging.error(
-                    "Your API key may be invalid. Check the key in parameters.py"
+                    "Your ANT API key may be invalid. Check API_KEY in .env"
                 )
-            raise SystemExit(err)
+            raise SystemExit(_ant_runtime_error_message(err))
         except requests.exceptions.ConnectionError as err:
             logging.error("Connection error despite retries, exiting process\n")
-            raise SystemExit(err)
+            raise SystemExit(err.__class__.__name__)
         except requests.exceptions.Timeout as err:
             logging.error("Timeout error despite retires, exiting process\n")
-            raise SystemExit(err)
+            raise SystemExit(err.__class__.__name__)
         except requests.exceptions.RequestException as err:
-            logging.error("The following error occured: %s", err)
-            raise SystemExit(err)
+            logging.error("The following error occured: %s", err.__class__.__name__)
+            raise SystemExit(err.__class__.__name__)
 
         if response_json["response"]["total"] > 0:
             return response_json["item"]
         else:
             return []
+
+
+def _ant_startup_error_message(err: requests.exceptions.RequestException) -> str:
+    return f"ANT request failed during startup check: {_request_error_detail(err)}"
+
+
+def _ant_runtime_error_message(err: requests.exceptions.RequestException) -> str:
+    return _request_error_detail(err)
+
+
+def _request_error_detail(err: requests.exceptions.RequestException) -> str:
+    response = getattr(err, "response", None)
+    if response is None:
+        return err.__class__.__name__
+
+    reason = getattr(response, "reason", "") or ""
+    status = getattr(response, "status_code", "")
+    detail = " ".join(str(part) for part in [status, reason] if part)
+    if not detail:
+        detail = err.__class__.__name__
+
+    response_message = _response_error_message(response)
+    if response_message:
+        detail = f"{detail} ({response_message})"
+
+    return detail
+
+
+def _response_error_message(response) -> str:
+    try:
+        response_json = response.json()
+    except (AttributeError, ValueError):
+        return ""
+
+    if not isinstance(response_json, dict):
+        return ""
+
+    for key in ("error", "status_message", "message", "errorMessage"):
+        value = response_json.get(key)
+        if isinstance(value, str):
+            return value
+
+    return ""
