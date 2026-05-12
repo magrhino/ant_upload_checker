@@ -69,6 +69,13 @@ class ProwlarrRelease:
         )
 
 
+def get_rolling_release_window(
+    lookback_days: int, lookahead_days: int, today: Optional[date] = None
+) -> tuple[date, date]:
+    today = today or date.today()
+    return today - timedelta(days=lookback_days), today + timedelta(days=lookahead_days)
+
+
 class TmdbClient:
     def __init__(
         self,
@@ -92,9 +99,9 @@ class TmdbClient:
         max_pages: int,
         today: Optional[date] = None,
     ) -> list[TmdbMovie]:
-        today = today or date.today()
-        start_date = today - timedelta(days=lookback_days)
-        end_date = today + timedelta(days=lookahead_days)
+        start_date, end_date = get_rolling_release_window(
+            lookback_days, lookahead_days, today
+        )
 
         params = {
             "include_adult": "false",
@@ -139,6 +146,8 @@ class TmdbClient:
         region: str,
         excluded_tmdb_ids: Iterable[int] = (),
         random_generator: Optional[random.Random] = None,
+        excluded_release_date_start: Optional[date] = None,
+        excluded_release_date_end: Optional[date] = None,
     ) -> list[TmdbMovie]:
         random_source = random_generator or random
         excluded_ids = set(excluded_tmdb_ids)
@@ -178,6 +187,12 @@ class TmdbClient:
                 if len(movies_by_tmdb_id) >= sample_size:
                     break
                 if result.get("adult") is True or result.get("video") is True:
+                    continue
+                if _is_release_date_in_window(
+                    result.get("release_date") or "",
+                    excluded_release_date_start,
+                    excluded_release_date_end,
+                ):
                     continue
 
                 movie = self._tmdb_result_to_movie(result)
@@ -386,10 +401,30 @@ def normalize_imdb_id(imdb_id: Any) -> str:
 
 
 def _extract_year_from_date(date_value: str) -> Optional[int]:
-    if re.match(r"^\d{4}-\d{2}-\d{2}$", date_value):
-        return int(date_value[:4])
+    parsed_date = _date_from_iso_date(date_value)
+    if parsed_date is not None:
+        return parsed_date.year
 
     return None
+
+
+def _is_release_date_in_window(
+    date_value: str,
+    start_date: Optional[date],
+    end_date: Optional[date],
+) -> bool:
+    if start_date is None or end_date is None:
+        return False
+
+    parsed_date = _date_from_iso_date(date_value)
+    return parsed_date is not None and start_date <= parsed_date <= end_date
+
+
+def _date_from_iso_date(date_value: str) -> Optional[date]:
+    if not re.match(r"^\d{4}-\d{2}-\d{2}$", date_value):
+        return None
+
+    return date.fromisoformat(date_value)
 
 
 def _optional_int(value: Any) -> Optional[int]:

@@ -173,6 +173,11 @@ def test_tmdb_client_get_random_movies_samples_pages_filters_and_dedupes():
                             "video": True,
                         },
                         {
+                            "id": 16,
+                            "title": "Rolling Window Movie",
+                            "release_date": "1991-04-15",
+                        },
+                        {
                             "id": 14,
                             "title": "Random Movie",
                             "original_title": "Random Original",
@@ -213,6 +218,8 @@ def test_tmdb_client_get_random_movies_samples_pages_filters_and_dedupes():
         region="GB",
         excluded_tmdb_ids={11},
         random_generator=random_source,
+        excluded_release_date_start=date(1991, 4, 1),
+        excluded_release_date_end=date(1991, 4, 30),
     )
 
     assert [movie.tmdb_id for movie in movies] == [14, 15]

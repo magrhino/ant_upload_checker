@@ -1,3 +1,4 @@
+from datetime import date, timedelta
 import logging
 from pathlib import Path
 
@@ -49,6 +50,8 @@ class FakeTmdbClient:
         min_vote_count,
         region,
         excluded_tmdb_ids,
+        excluded_release_date_start,
+        excluded_release_date_end,
     ):
         self.calls.append(
             {
@@ -59,6 +62,8 @@ class FakeTmdbClient:
                 "min_vote_count": min_vote_count,
                 "region": region,
                 "excluded_tmdb_ids": set(excluded_tmdb_ids),
+                "excluded_release_date_start": excluded_release_date_start,
+                "excluded_release_date_end": excluded_release_date_end,
             }
         )
         return self.movies
@@ -252,6 +257,7 @@ def test_discovery_pipeline_random_mode_skips_memory_and_appends_attempts(
     report_df = pipeline.run()
 
     assert report_df.empty
+    today = date.today()
     assert tmdb_client.calls == [
         {
             "method": "random",
@@ -261,6 +267,8 @@ def test_discovery_pipeline_random_mode_skips_memory_and_appends_attempts(
             "min_vote_count": 25,
             "region": "CA",
             "excluded_tmdb_ids": {1},
+            "excluded_release_date_start": today - timedelta(days=30),
+            "excluded_release_date_end": today + timedelta(days=7),
         }
     ]
     assert [call["movie"].tmdb_id for call in prowlarr_client.calls] == [2]

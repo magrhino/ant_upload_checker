@@ -11,6 +11,7 @@ from ant_upload_checker.discovery_clients import (
     ProwlarrRelease,
     TmdbClient,
     TmdbMovie,
+    get_rolling_release_window,
 )
 from ant_upload_checker.discovery_config import DiscoverySettings
 from ant_upload_checker.discovery_memory import DiscoveryMemory
@@ -97,6 +98,10 @@ class DiscoveryPipeline:
         if self.settings.discovery_mode == "random":
             memory = DiscoveryMemory(self.settings.discovery_memory_file)
             remembered_tmdb_ids = memory.load_tmdb_ids()
+            rolling_window_start, rolling_window_end = get_rolling_release_window(
+                self.settings.tmdb_lookback_days,
+                self.settings.tmdb_lookahead_days,
+            )
             movies = self.tmdb_client.get_random_movies(
                 start_year=self.settings.tmdb_random_start_year,
                 end_year=self.settings.tmdb_random_end_year,
@@ -104,6 +109,8 @@ class DiscoveryPipeline:
                 min_vote_count=self.settings.tmdb_random_min_vote_count,
                 region=self.settings.tmdb_region,
                 excluded_tmdb_ids=remembered_tmdb_ids,
+                excluded_release_date_start=rolling_window_start,
+                excluded_release_date_end=rolling_window_end,
             )
             movies = [
                 movie

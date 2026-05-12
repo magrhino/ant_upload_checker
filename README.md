@@ -89,7 +89,7 @@ PROWLARR_RESULT_LIMIT=50
 
 `DISCOVERY_MODE=rolling` is the default. It uses the recent TMDb release window from `TMDB_LOOKBACK_DAYS`, `TMDB_LOOKAHEAD_DAYS`, optional trending results, and `TMDB_MAX_PAGES`.
 
-Set `DISCOVERY_MODE=random` to sample TMDb movies across `TMDB_RANDOM_START_YEAR` through `TMDB_RANDOM_END_YEAR`. Random discovery applies `TMDB_RANDOM_MIN_VOTE_COUNT`, skips adult and video entries, enriches candidates with IMDb IDs, and checks up to `TMDB_RANDOM_SAMPLE_SIZE` movies per run.
+Set `DISCOVERY_MODE=random` to sample TMDb movies across `TMDB_RANDOM_START_YEAR` through `TMDB_RANDOM_END_YEAR`, excluding movies inside the current rolling window from `TMDB_LOOKBACK_DAYS` and `TMDB_LOOKAHEAD_DAYS`. Random discovery applies `TMDB_RANDOM_MIN_VOTE_COUNT`, skips adult and video entries, enriches candidates with IMDb IDs, and checks up to `TMDB_RANDOM_SAMPLE_SIZE` movies per run.
 
 Random discovery also keeps a user-readable memory file, `Discovery search history.csv` by default in `OUTPUT_FOLDER`. Each attempted TMDb movie is recorded there with its final outcome, including movies with no Prowlarr releases, so future random runs can avoid searching the same TMDb IDs again.
 
