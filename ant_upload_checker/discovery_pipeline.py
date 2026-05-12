@@ -13,6 +13,7 @@ from ant_upload_checker.discovery_clients import (
     TmdbMovie,
     get_rolling_release_window,
     imdb_title_url,
+    normalize_imdb_id,
     tmdb_movie_url,
 )
 from ant_upload_checker.discovery_config import DiscoverySettings
@@ -325,14 +326,17 @@ class DiscoveryPipeline:
     def _is_verified_release_match(
         self, movie: TmdbMovie, release: ProwlarrRelease
     ) -> bool:
-        if release.tmdb_id is not None:
+        movie_imdb_id = normalize_imdb_id(movie.imdb_id)
+        if release.tmdb_id is not None and release.tmdb_id > 0:
             if release.tmdb_id != movie.tmdb_id:
                 return False
-            if movie.imdb_id and release.imdb_id and release.imdb_id != movie.imdb_id:
+            if movie_imdb_id and release.imdb_id and release.imdb_id != movie_imdb_id:
                 return False
             return True
 
         if release.imdb_id:
+            if movie_imdb_id:
+                return release.imdb_id == movie_imdb_id
             return movie.tmdb_id in self.tmdb_client.find_movie_ids_by_imdb_id(
                 release.imdb_id
             )

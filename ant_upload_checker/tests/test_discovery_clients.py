@@ -326,6 +326,13 @@ def test_prowlarr_client_search_movie_filters_to_verified_linked_results():
                         "indexer": "Indexer",
                     },
                     {
+                        "guid": "guid-zero-tmdb-imdb",
+                        "title": "Zero.TMDb.Movie.2026.1080p.WEB-DL.x264-GROUP",
+                        "tmdbId": 0,
+                        "imdbId": 123456,
+                        "indexer": "Indexer",
+                    },
+                    {
                         "guid": "guid-wrong-tmdb",
                         "title": "Test.Movie.2026.2160p.BluRay.x265-TEAM",
                         "tmdbId": 999,
@@ -334,6 +341,13 @@ def test_prowlarr_client_search_movie_filters_to_verified_linked_results():
                     {
                         "guid": "guid-wrong-imdb",
                         "title": "Test.Movie.2026.2160p.BluRay.x265-TEAM",
+                        "imdbId": "tt9999999",
+                        "indexer": "Indexer",
+                    },
+                    {
+                        "guid": "guid-zero-tmdb-wrong-imdb",
+                        "title": "Wrong.Zero.TMDb.Movie.2026.1080p.WEB-DL.x264-GROUP",
+                        "tmdbId": "0",
                         "imdbId": "tt9999999",
                         "indexer": "Indexer",
                     },
@@ -378,7 +392,12 @@ def test_prowlarr_client_search_movie_filters_to_verified_linked_results():
         ),
     )
 
-    assert [release.guid for release in releases] == ["guid-tmdb", "guid-imdb"]
+    assert [release.guid for release in releases] == [
+        "guid-tmdb",
+        "guid-imdb",
+        "guid-zero-tmdb-imdb",
+    ]
+    assert releases[2].tmdb_id is None
     assert ("categories", 2000) in session.calls[0]["params"]
     assert ("categories", 2040) in session.calls[0]["params"]
     assert session.calls[0]["headers"]["X-Api-Key"] == "prowlarr_key"

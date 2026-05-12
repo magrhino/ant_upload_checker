@@ -370,17 +370,20 @@ class ProwlarrClient:
         movie: TmdbMovie,
         tmdb_ids_by_imdb_id: Optional[Callable[[Any], set[int]]] = None,
     ) -> bool:
-        result_tmdb_id = _optional_int(result.get("tmdbId"))
+        result_tmdb_id = _optional_positive_int(result.get("tmdbId"))
         result_imdb_id = normalize_imdb_id(result.get("imdbId"))
+        movie_imdb_id = normalize_imdb_id(movie.imdb_id)
 
         if result_tmdb_id is not None:
             if result_tmdb_id != movie.tmdb_id:
                 return False
-            if movie.imdb_id and result_imdb_id and result_imdb_id != movie.imdb_id:
+            if movie_imdb_id and result_imdb_id and result_imdb_id != movie_imdb_id:
                 return False
             return True
 
         if result_imdb_id:
+            if movie_imdb_id:
+                return result_imdb_id == movie_imdb_id
             if tmdb_ids_by_imdb_id is None:
                 return True
             return movie.tmdb_id in tmdb_ids_by_imdb_id(result_imdb_id)
@@ -400,7 +403,7 @@ class ProwlarrClient:
             download_url=_as_string(result.get("downloadUrl")),
             info_url=_as_string(result.get("infoUrl")),
             magnet_url=_as_string(result.get("magnetUrl")),
-            tmdb_id=_optional_int(result.get("tmdbId")),
+            tmdb_id=_optional_positive_int(result.get("tmdbId")),
             imdb_id=normalize_imdb_id(result.get("imdbId")),
             parsed=parse_release_title(_as_string(result.get("title"))),
         )
@@ -498,6 +501,14 @@ def _optional_int(value: Any) -> Optional[int]:
         return int(value)
     except (TypeError, ValueError):
         return None
+
+
+def _optional_positive_int(value: Any) -> Optional[int]:
+    parsed_value = _optional_int(value)
+    if parsed_value is None or parsed_value <= 0:
+        return None
+
+    return parsed_value
 
 
 def _as_string(value: Any) -> str:

@@ -6,6 +6,7 @@ services:
       - ${ANT_UPLOAD_CHECKER_ENV_FILE:-.env}
     extra_hosts:
       - "host.docker.internal:host-gateway"
+    user: "${ANT_UPLOAD_CHECKER_UID:-1000}:${ANT_UPLOAD_CHECKER_GID:-1000}"
     volumes:
       - ./output:/output
     command: ant-discovery-checker

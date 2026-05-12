@@ -238,7 +238,7 @@ def test_discovery_pipeline_report_rows_include_tmdb_and_imdb_urls():
     assert report_df.loc[0, "IMDb URL"] == "https://www.imdb.com/title/tt0123456/"
 
 
-def test_discovery_pipeline_accepts_imdb_only_release_after_tmdb_reverse_lookup():
+def test_discovery_pipeline_accepts_zero_tmdb_release_with_matching_imdb_without_lookup():
     movie = TmdbMovie(
         100,
         "IMDb Linked Movie",
@@ -251,6 +251,7 @@ def test_discovery_pipeline_accepts_imdb_only_release_after_tmdb_reverse_lookup(
     release = make_release(
         "IMDb.Linked.Movie.2026.1080p.WEB-DL.x264-GROUP",
         "imdb-linked-guid",
+        tmdb_id=0,
         imdb_id=123456,
     )
     pipeline = DiscoveryPipeline(
@@ -263,6 +264,34 @@ def test_discovery_pipeline_accepts_imdb_only_release_after_tmdb_reverse_lookup(
     report_df = pipeline.run()
 
     assert list(report_df["Guid"]) == ["imdb-linked-guid"]
+    assert tmdb_client.imdb_lookup_calls == []
+
+
+def test_discovery_pipeline_uses_tmdb_reverse_lookup_when_movie_imdb_id_is_missing():
+    movie = TmdbMovie(
+        100,
+        "IMDb Lookup Movie",
+        "IMDb Lookup Movie",
+        2026,
+        "2026-05-01",
+        "",
+    )
+    tmdb_client = FakeTmdbClient([movie], {"tt0123456": {100}})
+    release = make_release(
+        "IMDb.Lookup.Movie.2026.1080p.WEB-DL.x264-GROUP",
+        "imdb-lookup-guid",
+        imdb_id=123456,
+    )
+    pipeline = DiscoveryPipeline(
+        make_settings(),
+        tmdb_client=tmdb_client,
+        prowlarr_client=FakeProwlarrClient({100: [release]}),
+        ant_searcher=FakeAntSearcher({}),
+    )
+
+    report_df = pipeline.run()
+
+    assert list(report_df["Guid"]) == ["imdb-lookup-guid"]
     assert tmdb_client.imdb_lookup_calls == ["tt0123456"]
 
 
